@@ -362,6 +362,33 @@ class PanelTest(unittest.TestCase):
         _, ov = self.c.get("/api/overview/impact")
         self.assertEqual((ov["applications"], ov["extra_bytes"], ov["applications_24h"], ov["extra_bytes_24h"]), (4, 40 + 3 + 70 + 500, 3, 113))
 
+    def test_legacy_cumulative_extra_snapshots_are_counted_as_deltas(self):
+        self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": "2"})
+        now = int(__import__('time').time())
+        db = sqlite3.connect(DB)
+        events = [
+            # Legacy extra_all_time is a cumulative snapshot for one traffic id.
+            (77, "traffic id 77 inbound 1 email legacy extra_all_time=100", now - 2 * 86400),
+            (77, "traffic id 77 inbound 1 email legacy extra_all_time=130", now - 20 * 3600),
+            (77, "traffic id 77 inbound 1 email legacy extra_all_time=160", now - 2 * 3600),
+            # New engine events already contain per-tick extra-byte deltas.
+            (88, "traffic id 88 inbound 1 email modern extra_up=10 extra_down=20", now - 3600),
+        ]
+        db.executemany(
+            "insert into xui_factor_events(rule_id,event_type,message,created_at) values (NULL,'traffic_applied',?,?)",
+            [(message, created_at) for _, message, created_at in events],
+        )
+        db.commit()
+        db.close()
+        self.mgr.reader.invalidate()
+
+        _, impact = self.c.get("/api/overview/impact")
+        # The legacy snapshots contribute 160 bytes total, not 100+130+160.
+        self.assertEqual(
+            (impact["applications"], impact["extra_bytes"], impact["applications_24h"], impact["extra_bytes_24h"]),
+            (4, 190, 3, 90),
+        )
+
     def test_factor_below_one_is_refused_with_a_clear_message(self):
         for bad in ("0.5", "0", "0.999999", "-1"):
             status, body = self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": bad})

@@ -1,3 +1,9 @@
+## v1.5.2 changes
+
+* Fixes traffic-impact totals for legacy engines that logged cumulative `extra_all_time` snapshots: each snapshot is converted into the newly added delta before totals and 24-hour figures are calculated.
+* Newer `extra_up` / `extra_down` per-tick events continue to be summed directly.
+* Adds a regression test covering mixed legacy and current event formats.
+
 # XuiFactor Web Panel
 
 A web panel (and `xfp` terminal tool) for [XuiFactor](https://github.com/PdYrust/XuiFactor) - traffic multipliers ("factors") for 3x-ui 3.x. The official `xui-factor` binary stays the engine; the panel only manages it.

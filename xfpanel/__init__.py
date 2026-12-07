@@ -1,3 +1,3 @@
 """XuiFactor web panel: a thin, dependency-free control plane around xui-factor."""
 
-__version__ = "1.5.1"
+__version__ = "1.5.2"

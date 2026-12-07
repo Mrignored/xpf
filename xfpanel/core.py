@@ -370,21 +370,75 @@ class Reader:
                 conn.close()
 
     def _impact(self, conn: sqlite3.Connection) -> Dict[str, Any]:
-        """Aggregate the audit log in one indexed pass instead of two full scans."""
+        """Sum extra-byte deltas, de-duplicating cumulative legacy snapshots.
+
+        Engine 0.6+ records the extra bytes added by each tick in ``extra_up``
+        and ``extra_down``. Older engines recorded ``extra_all_time``: a
+        cumulative per-client snapshot. Summing those snapshots makes the
+        dashboard count the same traffic repeatedly, so convert each snapshot
+        to a delta with LAG() before aggregating it.
+        """
         def part(key: str) -> str:
             return ("CASE WHEN instr(message,'{k}=') > 0 THEN CAST(substr(message, instr(message,'{k}=') + {n}) AS INTEGER) "
                     "ELSE 0 END").format(k=key, n=len(key) + 1)
 
         both = "({} + {})".format(part("extra_up"), part("extra_down"))
-        # engine 0.6+ writes extra_up/extra_down; older events (and only those) carry extra_all_time.
-        extra_expr = "CASE WHEN instr(message,'extra_up=') > 0 OR instr(message,'extra_down=') > 0 THEN {} ELSE {} END".format(
-            both, part("extra_all_time"))
+        modern_expr = (
+            "CASE WHEN instr(message,'extra_up=') > 0 OR instr(message,'extra_down=') > 0 "
+            "THEN {} ELSE NULL END"
+        ).format(both)
+        legacy_expr = (
+            "CASE WHEN instr(message,'extra_all_time=') > 0 "
+            "THEN {} ELSE NULL END"
+        ).format(part("extra_all_time"))
+        # Keep legacy snapshots for different traffic rows separate. The row
+        # id fallback prevents unrelated messages without a traffic id from
+        # being merged into one NULL partition.
+        traffic_key = (
+            "CASE WHEN instr(message,'traffic id ') > 0 "
+            "THEN CAST(substr(message, instr(message,'traffic id ') + 11) AS INTEGER) "
+            "ELSE -id END"
+        )
         cutoff = int(time.time()) - 86400
         row = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM({extra}), 0), MAX(created_at), "
-            "COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0), "
-            "COALESCE(SUM(CASE WHEN created_at >= ? THEN ({extra}) ELSE 0 END), 0) "
-            "FROM xui_factor_events WHERE event_type = 'traffic_applied'".format(extra=extra_expr),
+            """
+            WITH events AS (
+                SELECT id, created_at, {modern} AS modern_extra,
+                       {legacy} AS legacy_total, {traffic_key} AS traffic_key
+                FROM xui_factor_events
+                WHERE event_type = 'traffic_applied'
+            ),
+            legacy_steps AS (
+                SELECT id, created_at,
+                       CASE
+                           WHEN previous_total IS NULL OR legacy_total < previous_total
+                               THEN legacy_total
+                           ELSE legacy_total - previous_total
+                       END AS extra
+                FROM (
+                    SELECT id, created_at, legacy_total,
+                           LAG(legacy_total) OVER (
+                               PARTITION BY traffic_key ORDER BY created_at, id
+                           ) AS previous_total
+                    FROM events
+                    WHERE legacy_total IS NOT NULL
+                )
+            ),
+            deltas AS (
+                SELECT id, created_at, modern_extra AS extra
+                FROM events
+                WHERE modern_extra IS NOT NULL
+                UNION ALL
+                SELECT id, created_at, extra
+                FROM legacy_steps
+            )
+            SELECT
+                (SELECT COUNT(*) FROM events),
+                COALESCE((SELECT SUM(extra) FROM deltas), 0),
+                (SELECT MAX(created_at) FROM events),
+                (SELECT COUNT(*) FROM events WHERE created_at >= ?),
+                COALESCE((SELECT SUM(extra) FROM deltas WHERE created_at >= ?), 0)
+            """.format(modern=modern_expr, legacy=legacy_expr, traffic_key=traffic_key),
             (cutoff, cutoff),
         ).fetchone()
         return {"applications": row[0], "extra_bytes": row[1], "last_applied_at": row[2],
