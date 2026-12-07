@@ -11,10 +11,18 @@ bash <(curl -Ls https://raw.githubusercontent.com/Mrignored/xpf/main/install.sh)
 The installer downloads the latest release, installs xui-factor and its service, then asks whether you want the web panel (port 909 by default, username/password, optional domain or IP SSL via Let's Encrypt).
 Unattended: `... --yes --port 909 --username admin --password 'Pass#1234' --domain panel.example.com` (`--ip-cert`, `--no-ssl`, `--no-web`, `--version v1.1.0`).
 
+## v1.5.1 changes
+
+* Initial dashboard rendering is decoupled from the `traffic_applied` audit-log aggregation.
+* Traffic impact is calculated in a single aggregate pass instead of two scans.
+* Recent non-traffic events are found by inspecting at most the latest 512 event rows.
+* Factored-client totals are calculated in SQL without building a full in-memory coverage map.
+* Existing factor records, panel configuration, and the bundled `xui-factor` engine are left unchanged by this panel update.
+
 ## Features
 
 * Inbound factors (by inbound ID) and per-client factors (e-mail + inbound ID): set, edit, delete, bulk select, search, pagination.
-* Dashboard (active factors, extra traffic counted, latest events), reports/audit log with filters.
+* Dashboard (active factors, extra traffic counted, latest events), reports/audit log with filters. In v1.5.1, the initial dashboard no longer waits for the large traffic audit aggregation; impact metrics load separately, the aggregate uses one pass, recent non-traffic events are selected from a bounded 512-row tail, and factored-client counts use SQL aggregation.
 * Backup & restore (small factor-only backups, full database copy, download/upload), safe restore onto another server (clients matched by e-mail).
 * Maintenance: disable/enable globally, clear all factors, remove the factor records from the database, remove only the web panel or everything.
 * Light/dark theme in the style of 3x-ui; Persian and English UI.

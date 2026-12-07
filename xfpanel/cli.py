@@ -43,6 +43,8 @@ def _print_pages(payload: Dict[str, Any]) -> None:
 
 def cmd_status(mgr: core.Manager, args: argparse.Namespace) -> None:
     data = mgr.reader.overview()
+    if data["tables"]:
+        data.update(mgr.reader.impact())
     service = mgr.service_status()
     print("XuiFactor panel {}".format(__version__))
     print("service        : {} (enabled: {})".format(service["active"], service["enabled"]))

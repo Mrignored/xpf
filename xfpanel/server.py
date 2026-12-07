@@ -70,6 +70,7 @@ class Api:
         self.config = config
         self.routes: Dict[Tuple[str, str], Callable[[Dict[str, Any], Dict[str, Any]], Any]] = {
             ("GET", "/api/overview"): self.overview,
+            ("GET", "/api/overview/impact"): lambda q, b: self.r.impact(),
             ("GET", "/api/inbounds"): lambda q, b: self.r.list_inbounds(q.get("page"), q.get("size"), q.get("q", "")),
             ("POST", "/api/inbounds/set"): self.inbounds_set,
             ("POST", "/api/inbounds/remove"): self.inbounds_remove,

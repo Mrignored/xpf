@@ -152,6 +152,22 @@ class PanelTest(unittest.TestCase):
         self.assertFalse(data["tables"])
         self.assertEqual(data["clients_total"], 7)
 
+    def test_dashboard_overview_defers_traffic_impact(self):
+        self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": "2"})
+        original = self.mgr.reader._impact
+        self.mgr.reader._impact = lambda conn: (_ for _ in ()).throw(AssertionError("impact must be deferred"))
+        try:
+            status, data = self.c.get("/api/overview")
+            self.assertEqual(status, 200)
+            self.assertTrue(data["impact_pending"])
+            self.assertEqual(data["factored_clients"], 1)
+        finally:
+            self.mgr.reader._impact = original
+        # The separate endpoint still calculates the complete audit metric.
+        status, impact = self.c.get("/api/overview/impact")
+        self.assertEqual(status, 200)
+        self.assertEqual(impact["applications"], 0)
+
     def test_validation(self):
         for bad in ("0.5", "abc", "", "1.1234567", "-2", "99999999"):
             status, data = self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": bad})
@@ -290,7 +306,7 @@ class PanelTest(unittest.TestCase):
         up, down = db.execute("select up, down from client_traffics where email='user1'").fetchone()
         db.close()
         self.assertEqual((up, down), (3000, 8000))  # 1000+1000*2, 2000+... new traffic counted twice
-        _, ov = self.c.get("/api/overview")
+        _, ov = self.c.get("/api/overview/impact")
         self.assertEqual((ov["applications"], ov["extra_bytes"]), (1, 4000))
         _, ev = self.c.get("/api/events?kind=traffic_applied")
         self.assertEqual((ev["total"], ev["items"][0]["email"], ev["items"][0]["extra_bytes"]), (1, "user1", 4000))
@@ -337,8 +353,14 @@ class PanelTest(unittest.TestCase):
         db.commit()
         db.close()
         self.mgr.reader.invalidate()
-        _, ov = self.c.get("/api/overview")
-        self.assertEqual((ov["applications"], ov["extra_bytes"], ov["extra_bytes_24h"]), (3, 40 + 3 + 70, 113))
+        # A pre-24h row contributes to the retained-history total, not the daily metric.
+        db = sqlite3.connect(DB)
+        db.execute("insert into xui_factor_events(rule_id,event_type,message,created_at) values (NULL,'traffic_applied','traffic id 1 inbound 1 email old extra_up=200 extra_down=300',?)", (int(__import__('time').time()) - 172800,))
+        db.commit()
+        db.close()
+        self.mgr.reader.invalidate()
+        _, ov = self.c.get("/api/overview/impact")
+        self.assertEqual((ov["applications"], ov["extra_bytes"], ov["applications_24h"], ov["extra_bytes_24h"]), (4, 40 + 3 + 70 + 500, 3, 113))
 
     def test_factor_below_one_is_refused_with_a_clear_message(self):
         for bad in ("0.5", "0", "0.999999", "-1"):
@@ -663,6 +685,18 @@ class OverlapTest(PanelTest):
         db.close()
         self.mgr.reader.invalidate()
         self.assertEqual(self.c.get("/api/overview")[1]["factored_clients"], 2)
+
+    def test_dashboard_recent_events_uses_a_bounded_tail(self):
+        self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": "2"})
+        db = sqlite3.connect(DB)
+        db.executemany("insert into xui_factor_events(rule_id,event_type,message,created_at) values (1,'traffic_applied','traffic id 1 inbound 1 email user1 extra_up=1 extra_down=1',strftime('%s','now'))", [()] * 600)
+        db.execute("insert into xui_factor_events(rule_id,event_type,message,created_at) values (1,'rule_enabled','recent rule event',strftime('%s','now'))")
+        db.commit()
+        db.close()
+        self.mgr.reader.invalidate()
+        _, data = self.c.get("/api/overview")
+        self.assertEqual(len(data["recent_events"]), 1)
+        self.assertEqual(data["recent_events"][0]["type"], "rule_enabled")
 
     def test_prune_repeated_events(self):
         self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": "2"})

@@ -275,6 +275,8 @@ class Reader:
     def __init__(self) -> None:
         self._cache: Dict[Any, Tuple[float, Any]] = {}
         self._cache_lock = threading.Lock()
+        # Avoid duplicate full audit-log scans when several dashboard tabs open together.
+        self._impact_lock = threading.Lock()
 
     def _cached(self, key: Any, ttl: float, fn):
         now = time.monotonic()
@@ -324,33 +326,69 @@ class Reader:
                 "tracked_clients": q("SELECT COUNT(DISTINCT rc.traffic_id) FROM xui_factor_rule_clients rc "
                                      "JOIN xui_factor_rules r ON r.id = rc.rule_id WHERE r.state IN ('active','paused')"),
             })
-            info.update(self._impact(conn))
-            coverage = Coverage(conn)
-            factored = [t for t in coverage.cover if t not in coverage.excluded]
-            info["factored_clients"] = len(factored)
-            info["recent_events"] = [
-                _hydrate_event(r) for r in conn.execute(
-                    "SELECT * FROM xui_factor_events WHERE event_type != 'traffic_applied' ORDER BY id DESC LIMIT 8")]
+            # Keep the first dashboard response independent from the potentially large
+            # traffic_applied audit history. The metric is fetched asynchronously.
+            info.update(self._empty_impact())
+            info["impact_pending"] = True
+            info["factored_clients"] = q(
+                "SELECT COUNT(DISTINCT rc.traffic_id) "
+                "FROM xui_factor_rule_clients rc "
+                "JOIN xui_factor_rules r ON r.id = rc.rule_id "
+                "JOIN client_traffics ct ON ct.id = rc.traffic_id "
+                "LEFT JOIN xui_factor_excludes ex ON ex.traffic_id = rc.traffic_id AND ex.state = 'active' "
+                "WHERE r.state IN ('active','paused') AND rc.missing_since IS NULL AND ex.traffic_id IS NULL"
+            )
+            # Do not run `event_type != 'traffic_applied' ORDER BY id DESC` over
+            # the whole table: on busy servers it may walk millions of traffic rows.
+            # Read only a bounded tail of the primary-key index, then filter in Python.
+            recent: List[Dict[str, Any]] = []
+            for event_row in conn.execute("SELECT * FROM xui_factor_events ORDER BY id DESC LIMIT 512"):
+                if event_row["event_type"] == "traffic_applied":
+                    continue
+                recent.append(_hydrate_event(event_row))
+                if len(recent) == 8:
+                    break
+            info["recent_events"] = recent
             return info
         finally:
             conn.close()
 
+    @staticmethod
+    def _empty_impact() -> Dict[str, Any]:
+        return {"applications": 0, "extra_bytes": 0, "last_applied_at": None,
+                "applications_24h": 0, "extra_bytes_24h": 0}
+
+    def impact(self) -> Dict[str, Any]:
+        """Return the traffic-impact metric separately from the fast dashboard payload."""
+        with self._impact_lock:
+            conn = connect_ro()
+            try:
+                if "xui_factor_events" not in table_names(conn):
+                    return self._empty_impact()
+                return self._cached("impact", 60.0, lambda: self._impact(conn))
+            finally:
+                conn.close()
+
     def _impact(self, conn: sqlite3.Connection) -> Dict[str, Any]:
-        """Traffic added by factors, aggregated from audit events (cached: it scans them)."""
-        def compute() -> Dict[str, Any]:
-            def part(key: str) -> str:
-                return ("CASE WHEN instr(message,'{k}=') > 0 THEN CAST(substr(message, instr(message,'{k}=') + {n}) AS INTEGER) "
-                        "ELSE 0 END").format(k=key, n=len(key) + 1)
-            both = "({} + {})".format(part("extra_up"), part("extra_down"))
-            # engine 0.6+ writes extra_up/extra_down; older events (and only those) carry extra_all_time
-            expr = "COALESCE(SUM(CASE WHEN instr(message,'extra_up=') > 0 OR instr(message,'extra_down=') > 0 THEN {} ELSE {} END), 0)".format(
-                both, part("extra_all_time"))
-            total = conn.execute("SELECT COUNT(*), {}, MAX(created_at) FROM xui_factor_events WHERE event_type = 'traffic_applied'".format(expr)).fetchone()
-            day = conn.execute("SELECT COUNT(*), {} FROM xui_factor_events WHERE event_type = 'traffic_applied' "
-                               "AND created_at >= strftime('%s','now') - 86400".format(expr)).fetchone()
-            return {"applications": total[0], "extra_bytes": total[1], "last_applied_at": total[2],
-                    "applications_24h": day[0], "extra_bytes_24h": day[1]}
-        return self._cached("impact", 60.0, compute)
+        """Aggregate the audit log in one indexed pass instead of two full scans."""
+        def part(key: str) -> str:
+            return ("CASE WHEN instr(message,'{k}=') > 0 THEN CAST(substr(message, instr(message,'{k}=') + {n}) AS INTEGER) "
+                    "ELSE 0 END").format(k=key, n=len(key) + 1)
+
+        both = "({} + {})".format(part("extra_up"), part("extra_down"))
+        # engine 0.6+ writes extra_up/extra_down; older events (and only those) carry extra_all_time.
+        extra_expr = "CASE WHEN instr(message,'extra_up=') > 0 OR instr(message,'extra_down=') > 0 THEN {} ELSE {} END".format(
+            both, part("extra_all_time"))
+        cutoff = int(time.time()) - 86400
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM({extra}), 0), MAX(created_at), "
+            "COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0), "
+            "COALESCE(SUM(CASE WHEN created_at >= ? THEN ({extra}) ELSE 0 END), 0) "
+            "FROM xui_factor_events WHERE event_type = 'traffic_applied'".format(extra=extra_expr),
+            (cutoff, cutoff),
+        ).fetchone()
+        return {"applications": row[0], "extra_bytes": row[1], "last_applied_at": row[2],
+                "applications_24h": row[3], "extra_bytes_24h": row[4]}
 
     @staticmethod
     def _empty_overview() -> Dict[str, Any]:
@@ -358,7 +396,7 @@ class Reader:
                 "client_rules_paused", "overrides_active", "excludes_active", "tracked_clients", "applications",
                 "extra_bytes", "applications_24h", "extra_bytes_24h", "factored_clients")
         data: Dict[str, Any] = {k: 0 for k in keys}
-        data.update({"last_applied_at": None, "recent_events": []})
+        data.update({"last_applied_at": None, "recent_events": [], "impact_pending": False})
         return data
 
     def list_inbounds(self, page: Any = 1, size: Any = 25, q: str = "") -> Dict[str, Any]:

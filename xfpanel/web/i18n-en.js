@@ -75,6 +75,8 @@ window.XFP_EN = {
   'از ': 'of ',
   ' کلاینت': ' clients',
   'کلاینت‌های تحت پایش': 'Clients being tracked',
+  'بارهای اعمال‌شده در ۲۴ ساعت اخیر: ': 'Applications in the last 24 hours: ',
+  'آمار ترافیک در دسترس نیست.': 'Traffic statistics are unavailable.',
   'ترافیک اضافه محاسبه‌شده': 'Extra traffic counted',
   '۲۴ ساعت اخیر: ': 'Last 24h: ',
   'آخرین اعمال': 'Last applied',

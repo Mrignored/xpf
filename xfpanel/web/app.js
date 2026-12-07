@@ -183,7 +183,7 @@
     : h('span', { class: 'muted' }, '—'));
 
   // -------------------------------------------------------------------- state
-  const state = { user: null, timer: null };
+  const state = { user: null, timer: null, impactLoadId: 0 };
   const root = document.getElementById('app');
 
   // -------------------------------------------------------------------- login
@@ -311,6 +311,13 @@
       const svcBadge = h('span', { class: 'tag ' + (svc.active === 'active' ? 'ok' : svc.active === 'unknown' ? 'warn' : 'bad') },
         svc.active === 'active' ? t('سرویس فعال') : svc.active === 'unknown' ? t('وضعیت سرویس نامشخص') : t('سرویس غیرفعال'));
       const stat = (label, value, sub) => h('div', { class: 'stat' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub ? h('div', { class: 'sub' }, sub) : null);
+      const metric = (label, value, sub) => {
+        const valueNode = h('div', { class: 'value' }, value);
+        const subNode = h('div', { class: 'sub' }, sub);
+        return { el: h('div', { class: 'stat' }, h('div', { class: 'label' }, label), valueNode, subNode), valueNode, subNode };
+      };
+      const impactMetric = metric(t('ترافیک اضافه محاسبه‌شده'), '…', t('در حال بررسی…'));
+      const lastAppliedMetric = metric(t('آخرین اعمال'), '…', t('در حال بررسی…'));
       put(clear(body),
         d.backend !== 'sqlite' ? h('div', { class: 'note warn' }, t('دیتابیس PostgreSQL شناسایی شد؛ پنل وب فقط SQLite را پشتیبانی می‌کند.')) : null,
         !d.tables ? h('div', { class: 'note warn' }, t('جدول‌های فاکتور در دیتابیس وجود ندارد (فاکتور حذف شده یا هنوز ضریبی ثبت نشده است). با ثبت اولین ضریب ساخته می‌شود.')) : null,
@@ -324,10 +331,24 @@
           stat(t('ضریب اختصاصی کلاینت'), num(d.client_rules_active + d.overrides_active), d.client_rules_paused ? num(d.client_rules_paused) + t(' متوقف') : null),
           stat(t('کلاینت‌های دارای ضریب'), num(d.factored_clients), t('از ') + num(d.clients_total) + t(' کلاینت')),
           stat(t('کلاینت‌های تحت پایش'), num(d.tracked_clients)),
-          stat(t('ترافیک اضافه محاسبه‌شده'), bytes(d.extra_bytes), t('۲۴ ساعت اخیر: ') + bytes(d.extra_bytes_24h)),
-          stat(t('آخرین اعمال'), d.last_applied_at ? when(d.last_applied_at) : '—')),
+          impactMetric.el,
+          lastAppliedMetric.el),
         h('div', { class: 'card' }, h('h2', {}, t('آخرین رویدادها')),
           d.recent_events.length ? eventsTable(d.recent_events) : h('div', { class: 'empty' }, t('رویدادی ثبت نشده است.'))));
+      const impactLoadId = ++state.impactLoadId;
+      api('GET', '/api/overview/impact').then((impact) => {
+        if (impactLoadId !== state.impactLoadId) return;
+        impactMetric.valueNode.textContent = bytes(impact.extra_bytes);
+        impactMetric.subNode.textContent = t('۲۴ ساعت اخیر: ') + bytes(impact.extra_bytes_24h);
+        lastAppliedMetric.valueNode.textContent = impact.last_applied_at ? when(impact.last_applied_at) : '—';
+        lastAppliedMetric.subNode.textContent = num(impact.applications_24h) + t('بارهای اعمال‌شده در ۲۴ ساعت اخیر: ');
+      }).catch(() => {
+        if (impactLoadId !== state.impactLoadId) return;
+        impactMetric.valueNode.textContent = '—';
+        impactMetric.subNode.textContent = t('آمار ترافیک در دسترس نیست.');
+        lastAppliedMetric.valueNode.textContent = '—';
+        lastAppliedMetric.subNode.textContent = t('آمار ترافیک در دسترس نیست.');
+      });
     };
     await load();
     // slow polling, and none at all while the tab is hidden (the server also caches these numbers)
