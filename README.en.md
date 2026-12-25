@@ -1,3 +1,11 @@
+## v1.6.0 changes
+
+* Client-specific factors can now be set globally by e-mail. A global client rule applies to every inbound on the Master and every managed Node connected to that Master.
+* Precedence is: global per-email client rule; otherwise the matching inbound factor; otherwise the default factor `1`.
+* Setting a global client factor disables/removes legacy inbound-specific single-client rules and overrides for that e-mail, while retaining inbound scopes as fallbacks. Removing the global rule returns the client to its inbound factor (or `1`).
+* The UI, API and CLI now support global client factors and the `global_client` filter. The legacy inbound-specific `set-client EMAIL INBOUND FACTOR` command remains available.
+* A new inbound scope is rejected if its factor differs from an active overlapping scope on the same host. Explicitly configuring the same factor on every overlapping inbound is supported. An inbound without a scope still has effective factor `1`, so it conflicts with another overlapping inbound scoped at a different factor.
+
 ## v1.5.4 changes
 
 * New Maintenance storage card reports SQLite database/WAL size, total audit events, and `traffic_applied` count.
@@ -47,7 +55,7 @@ Unattended: `... --yes --port 909 --username admin --password 'Pass#1234' --doma
 
 ## Features
 
-* Inbound factors (by inbound ID) and per-client factors (e-mail + inbound ID): set, edit, delete, bulk select, search, pagination.
+* Inbound factors (by inbound ID) and global per-client factors (e-mail across all inbounds/managed Nodes): set, edit, delete, bulk select, search and pagination. The legacy inbound-specific per-client factor command remains available for compatibility.
 * Dashboard (active factors, extra traffic counted, latest events), reports/audit log with filters. In v1.5.1, the initial dashboard no longer waits for the large traffic audit aggregation; impact metrics load separately, the aggregate uses one pass, recent non-traffic events are selected from a bounded 512-row tail, and factored-client counts use SQL aggregation.
 * Backup & restore (small factor-only backups, full database copy, download/upload), safe restore onto another server (clients matched by e-mail).
 * Maintenance: disable/enable globally, clear all factors, remove the factor records from the database, remove only the web panel or everything.
@@ -70,7 +78,7 @@ Copy the new files into the repo, then `bash tools/release.sh 1.2.0 "note"` (bum
 
 ## Safe 3x-ui migration (Master + SQLite)
 
-**For a normal XPF 1.5.3 to 1.5.4 update:** do not run `clear-all` or `purge`, and do not reinstall the engine unnecessarily. Take a full backup and update from the dashboard; existing factor rules, overrides and traffic counters are preserved. The purge flow below is only for a separate 3x-ui migration where you intentionally want to recreate every factor from scratch.
+**For a normal XPF update to 1.6.0:** do not run `clear-all` or `purge`, and do not reinstall the engine unnecessarily. Take a full backup and update from the dashboard; existing factor rules, overrides and traffic counters are preserved. The purge flow below is only for a separate 3x-ui migration where you intentionally want to recreate every factor from scratch.
 
 If you plan to upgrade 3x-ui and recreate factor rules from scratch:
 
@@ -78,7 +86,7 @@ If you plan to upgrade 3x-ui and recreate factor rules from scratch:
 2. Run `sudo xfp clear-all` first. It performs a final `tick` and removes all existing rules/scopes/overrides.
 3. Then run `sudo xfp purge`; it stops/disables the service and drops only `xui_factor_*` tables.
 4. `purge` does not reset 3x-ui's own `client_traffics` counters or subtract extra bytes previously applied. Client traffic counters and history remain intact.
-5. Upgrade 3x-ui and let its database migrations finish. Then update XPF to `1.5.4` from the dashboard. Because `xfp purge` removed the old unit, the installer recreates the service with verified engine `0.7.0`; the existing engine config is preserved.
+5. Upgrade 3x-ui and let its database migrations finish. Then update XPF to the latest published release from the dashboard. Because `xfp purge` removed the old unit, the installer recreates the service with verified engine `0.7.0`; the existing engine config is preserved.
 6. Verify with `sudo xfp doctor`, `sudo xfp node-factor status`, `sudo xui-factor --config /etc/xui-factor/config.json report`, and `sudo xui-factor --config /etc/xui-factor/config.json reconcile --dry-run`. On the Master, `factor_on_managed_node` must remain off.
 7. The optional XuiFactor `factor shim` is off by default; do not enable it for a Master/Node setup.
 8. Test one client with a factor on a local inbound and one on a node inbound. Recreate production factors only after traffic and reports look correct.
@@ -88,10 +96,13 @@ If you plan to upgrade 3x-ui and recreate factor rules from scratch:
 Dashboard -> "Check for updates" -> "Update now", or `xfp update` (asks `Update to release vX? [y/N]`), `xfp update --check`, `xfp update --archive release.tar.gz` (offline). A factor backup is taken first, the previous files are kept in `/opt/xui-factor-panel.bak`, and a failed update is rolled back automatically. Config, password, certificates, database and factors are never touched.
 Updates run code from your repository as root: enable two-factor authentication on your GitHub account.
 
-## Behaviour notes (v1.3)
+## Factor behaviour and limits
 
+* **Precedence:** a global per-email client factor applies to all of that client's inbounds on the Master and managed Nodes, overriding inbound factors. Without a global client factor, the inbound factor applies; without either, the effective factor is `1`. Explicit engine excludes remain higher priority.
+* **Master/Node:** run XuiFactor on the Master only in a Master-with-Nodes setup. The official 0.7.0 engine applies the global e-mail rule to local Master usage and managed-Node traffic. Do not install a second engine on managed Nodes or enable `factor_on_managed_node` on the Master.
+* **Xray counter limitation:** ordinary Xray usage counters aggregate by e-mail. If the same client is on multiple inbounds on the same physical host with different effective factors (for example, one inbound explicitly scoped at `1.5` and another with no scope, whose default is `1`), ordinary counters cannot attribute bytes to each inbound. With `multi_inbound_policy=skip`, the engine refuses to guess. Explicitly setting the same factor on every overlapping inbound is supported; the panel rejects a new scope that differs from an active overlapping scope. Xray gRPC Shim can split supported local-host Xray traffic, but it is not a general solution for multiple inbounds on the same remote Node. Different physical Nodes have independent `node_client_traffics` counters.
+* Setting a global client factor removes that e-mail's legacy per-inbound client rules and overrides so they cannot outrank the global factor; inbound scopes are retained. Removing the global client factor returns the client to the inbound scope (or factor `1`).
 * The factor is >= 1 (engine limit). `0.5` is not possible with the official engine; the panel refuses it with a clear message.
-* **Nodes:** in a Master with multiple Nodes, install and run XuiFactor on the Master only. The Master reads each Node counter independently and applies the factor there; do not install a second factor engine on the Nodes. `factor_on_managed_node` must remain off on the Master, and v1.5.3 blocks enabling it on a Master/Standalone panel. It can only be changed when this panel is itself a managed Node in the special Node-side setup.
 * The engine identifies clients by e-mail: renaming a client in 3x-ui makes it a new client; set its factor again.
 * Clients are listed in the same order as the 3x-ui clients page (by client id).
 * Fonts: drop a `.woff2` (e.g. `Vazirmatn.woff2`) into `xfpanel/web/fonts/` and the panel uses it automatically; otherwise system fonts are used.
@@ -110,4 +121,4 @@ This bundle includes the full XPF source, tests, GitHub workflows, and the verif
 bash tools/build-full-bundle.sh
 ```
 
-The default output is `dist/xpf-v1.5.4-full-source.zip`. The builder verifies the bundled AMD64 archive and its contents. If an ARM64 archive is also placed in `vendor/`, it verifies and includes that too; otherwise the installer fetches the official ARM64 asset online and verifies its pinned SHA-256. No 0.6.0 engine archive is included in the release bundle.
+The default output is `dist/xpf-v1.6.0-full-source.zip`. The builder verifies the bundled AMD64 archive and its contents. If an ARM64 archive is also placed in `vendor/`, it verifies and includes that too; otherwise the installer fetches the official ARM64 asset online and verifies its pinned SHA-256. No 0.6.0 engine archive is included in the release bundle.

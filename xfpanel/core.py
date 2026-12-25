@@ -217,7 +217,7 @@ class Coverage:
         node_expr = "COALESCE(i.node_id, 0)" if has_node_id else "0"
         rows = conn.execute(
             """SELECT rc.traffic_id AS tid, COALESCE(s.inbound_id, r.inbound_id, rc.inbound_id) AS applied_inbound,
-                      r.id AS rule_id, r.state AS state, r.factor_ppm AS ppm,
+                      r.id AS rule_id, r.inbound_id AS rule_inbound, r.state AS state, r.factor_ppm AS ppm,
                       (s.rule_id IS NOT NULL) AS is_scope, s.inbound_id AS scope_inbound,
                       {node_expr} AS node_id
                  FROM xui_factor_rule_clients rc
@@ -233,6 +233,7 @@ class Coverage:
             item = {
                 "rule_id": row["rule_id"], "state": row["state"], "ppm": row["ppm"],
                 "scope": bool(row["is_scope"]), "scope_inbound": row["scope_inbound"],
+                "global_client": not bool(row["is_scope"]) and int(row["rule_inbound"] or 0) == 0,
                 "inbound_id": inbound, "node_id": int(row["node_id"] or 0),
             }
             entries = self.covers.setdefault(int(row["tid"]), [])
@@ -257,9 +258,43 @@ class Coverage:
         if traffic_id in self.excluded:
             primary = self.cover.get(traffic_id)
             return {"source": "excluded", "factor": None, "state": None,
-                    "base_factor": ppm_to_str(primary["ppm"]) if primary else None}
+                    "base_factor": ppm_to_str(primary["ppm"]) if primary else None,
+                    "global_client": bool(primary and primary.get("global_client"))}
         allowed = {int(x) for x in inbound_ids or []}
-        entries = list(self.covers.get(traffic_id, []))
+        all_entries = list(self.covers.get(traffic_id, []))
+
+        # A global per-client rule (inbound_id=0) is deliberately independent of
+        # the client's membership list. It overrides every inbound scope/rule on
+        # the Master and its managed Nodes. Excludes remain higher priority in
+        # the engine and were handled above; explicit per-inbound overrides are
+        # also higher priority in XuiFactor, so surface one when present.
+        global_entries = [x for x in all_entries if x.get("global_client")]
+        if global_entries:
+            global_entry = sorted(global_entries, key=lambda x: (x["state"] != "active", x["rule_id"]))[0]
+            override_candidates = [
+                (iid, self.override[(traffic_id, iid)])
+                for iid in sorted(allowed or {x["inbound_id"] for x in all_entries if x["inbound_id"] > 0})
+                if (traffic_id, iid) in self.override
+            ]
+            if primary_inbound_id is not None:
+                primary_override = self.override.get((traffic_id, int(primary_inbound_id)))
+                if primary_override is not None:
+                    return {"source": "override", "factor": ppm_to_str(primary_override),
+                            "state": "active", "base_factor": ppm_to_str(global_entry["ppm"]),
+                            "global_client": True}
+            if override_candidates:
+                factors = [{"node_id": 0, "inbound_id": iid, "factor": ppm_to_str(ppm),
+                            "state": "active", "source": "override"} for iid, ppm in override_candidates]
+                primary = next((x for x in factors if x["inbound_id"] == primary_inbound_id), factors[0])
+                return {"source": "multi", "factor": "multiple", "state": global_entry["state"],
+                        "base_factor": None, "primary_factor": primary["factor"],
+                        "primary_source": primary["source"], "multi_factors": factors,
+                        "global_client": True}
+            return {"source": "global_client", "factor": ppm_to_str(global_entry["ppm"]),
+                    "state": global_entry["state"], "base_factor": ppm_to_str(global_entry["ppm"]),
+                    "global_client": True}
+
+        entries = all_entries
         if allowed:
             entries = [x for x in entries if x["inbound_id"] in allowed]
         # Collapse duplicated rows for the same inbound/rule, not different Nodes.
@@ -293,16 +328,17 @@ class Coverage:
             entry = next(iter(effective.values()))
             if entry.get("is_override"):
                 return {"source": "override", "factor": ppm_to_str(entry["ppm"]),
-                        "state": entry["state"], "base_factor": ppm_to_str(entry["base_ppm"])}
+                        "state": entry["state"], "base_factor": ppm_to_str(entry["base_ppm"]),
+                        "global_client": False}
             return {"source": "scope" if entry["scope"] else "single",
                     "factor": ppm_to_str(entry["ppm"]), "state": entry["state"],
-                    "base_factor": ppm_to_str(entry["ppm"])}
+                    "base_factor": ppm_to_str(entry["ppm"]), "global_client": False}
         override_values = [v for (tid, iid), v in self.override.items()
                            if tid == traffic_id and (not allowed or iid in allowed)]
         if override_values:
             return {"source": "override_idle", "factor": ppm_to_str(override_values[0]),
-                    "state": None, "base_factor": None}
-        return {"source": "none", "factor": None, "state": None, "base_factor": None}
+                    "state": None, "base_factor": None, "global_client": False}
+        return {"source": "none", "factor": None, "state": None, "base_factor": None, "global_client": False}
 
 
 _EXTRA_UP_RE = re.compile(r"\bextra_up=(\d+)")
@@ -610,7 +646,7 @@ class Reader:
                 order = " ORDER BY ct.id"
             clause = (" WHERE " + " AND ".join(where)) if where else ""
             coverage = Coverage(conn) if has_factor_tables(conn) else None
-            none_info = {"source": "none", "factor": None, "state": None, "base_factor": None}
+            none_info = {"source": "none", "factor": None, "state": None, "base_factor": None, "global_client": False}
 
             def build(row: sqlite3.Row) -> Dict[str, Any]:
                 ids = sorted({int(x) for x in str(row["inbound_ids"] or "").split(",") if x.strip().isdigit()}) if linked else []
@@ -762,8 +798,13 @@ class Reader:
             if row is None:
                 return None
             target_iid = int(inbound_id or row["inbound_id"] or 0)
-            state = {"traffic_id": row["id"], "inbound_id": target_iid, "own_rule": False, "override": False}
+            state = {"traffic_id": row["id"], "inbound_id": target_iid, "own_rule": False,
+                     "override": False, "global_rule": False}
             if has_factor_tables(conn):
+                state["global_rule"] = conn.execute(
+                    "SELECT 1 FROM xui_factor_rules r WHERE r.email = ? AND r.inbound_id = 0 "
+                    "AND r.state IN ('active','paused') AND r.id NOT IN (SELECT rule_id FROM xui_factor_scopes) LIMIT 1",
+                    (email,)).fetchone() is not None
                 state["own_rule"] = conn.execute(
                     "SELECT 1 FROM xui_factor_rules r WHERE r.email = ? AND r.inbound_id = ? "
                     "AND r.state IN ('active','paused') AND r.id NOT IN (SELECT rule_id FROM xui_factor_scopes) LIMIT 1",
@@ -772,6 +813,54 @@ class Reader:
                     "SELECT 1 FROM xui_factor_overrides WHERE traffic_id = ? AND inbound_id = ? AND state = 'active' LIMIT 1",
                     (row["id"], target_iid)).fetchone() is not None
             return state
+        finally:
+            conn.close()
+
+    def client_global_rule(self, email: str) -> Optional[Dict[str, Any]]:
+        """Return the active/paused global single-client rule for an email."""
+        conn = connect_ro()
+        try:
+            if not has_factor_tables(conn):
+                return None
+            row = conn.execute(
+                "SELECT id, factor_ppm, state FROM xui_factor_rules "
+                "WHERE email = ? AND inbound_id = 0 AND state IN ('active','paused') "
+                "AND id NOT IN (SELECT rule_id FROM xui_factor_scopes) ORDER BY id DESC LIMIT 1",
+                (email,)).fetchone()
+            return {"id": row["id"], "factor": ppm_to_str(row["factor_ppm"]),
+                    "state": row["state"]} if row else None
+        finally:
+            conn.close()
+
+    def client_policy_snapshot(self, email: str) -> Dict[str, Any]:
+        """Snapshot client-specific policies before converting them to a global rule."""
+        conn = connect_ro()
+        try:
+            if not has_factor_tables(conn):
+                return {"global": None, "rules": [], "overrides": []}
+            global_row = conn.execute(
+                "SELECT id, factor_ppm, state FROM xui_factor_rules "
+                "WHERE email = ? AND inbound_id = 0 AND state IN ('active','paused') "
+                "AND id NOT IN (SELECT rule_id FROM xui_factor_scopes) ORDER BY id DESC LIMIT 1",
+                (email,)).fetchone()
+            rules = conn.execute(
+                "SELECT r.inbound_id, r.factor_ppm, r.state FROM xui_factor_rules r "
+                "WHERE r.email = ? AND r.inbound_id <> 0 AND r.state IN ('active','paused') "
+                "AND r.id NOT IN (SELECT rule_id FROM xui_factor_scopes) ORDER BY r.inbound_id, r.id",
+                (email,)).fetchall()
+            overrides = conn.execute(
+                "SELECT DISTINCT o.inbound_id, o.factor_ppm, o.state FROM xui_factor_overrides o "
+                "JOIN client_traffics ct ON ct.id = o.traffic_id "
+                "WHERE ct.email = ? AND o.state IN ('active','paused') ORDER BY o.inbound_id",
+                (email,)).fetchall()
+            return {
+                "global": ({"factor": ppm_to_str(global_row["factor_ppm"]), "state": global_row["state"]}
+                           if global_row else None),
+                "rules": [{"inbound_id": int(r["inbound_id"]), "factor": ppm_to_str(r["factor_ppm"]),
+                           "state": r["state"]} for r in rules],
+                "overrides": [{"inbound_id": int(r["inbound_id"]), "factor": ppm_to_str(r["factor_ppm"]),
+                               "state": r["state"]} for r in overrides],
+            }
         finally:
             conn.close()
 
@@ -790,7 +879,7 @@ def _state_matches(wanted: str, source: str) -> bool:
     if wanted in ("", "all"):
         return True
     if wanted == "factored":
-        return source in ("single", "scope", "override", "multi")
+        return source in ("single", "global_client", "scope", "override", "multi")
     if wanted == "override":
         return source in ("override", "override_idle")
     return wanted == source
@@ -920,7 +1009,13 @@ class Manager:
             for other, count in sorted(self.reader.inbound_overlap(iid).items()):
                 if other == 0:
                     raise FactorError(tr("اینباند {} کلاینت‌های مشترک با ضریب سراسری دارد ({} کلاینت)؛ ثبت ضریب برای آن بی‌اثر است و فقط رویدادهای تکراری می‌سازد.", iid, count), 409)
-                raise FactorError(tr("اینباند {} کلاینت‌های مشترک با ضریب اینباند {} دارد ({} کلاینت)؛ ثبت ضریب برای آن بی‌اثر است و فقط رویدادهای تکراری می‌سازد. فقط یکی از آن‌ها را نگه دارید.", iid, other, count), 409)
+                other_scope = self.reader.live_inbound_scope(other)
+                # Same-factor scopes are consistent across a shared email and are
+                # supported by the engine. A different or missing/paused factor
+                # leaves the client ambiguous (default 1 on the other inbound).
+                if other_scope and other_scope["state"] == "active" and other_scope["factor"] == text:
+                    continue
+                raise FactorError(tr("اینباند {} با اینباند {} روی یک میزبان {} کلاینت مشترک دارد. چون شمارنده عادی Xray بر اساس Email تجمیع می‌شود، ضریب‌های مؤثر متفاوت (از جمله ضریب ۱ پیش‌فرض در Inbound بدون ضریب) برای این کلاینت قابل تفکیک نیستند و موتور آن را با multi_inbound_policy=skip رد می‌کند. ضریب دو Inbound را یکسان کنید یا برای این کلاینت از ضریب سراسری Email استفاده کنید؛ برای ترافیک محلی پشتیبانی‌شده، Xray gRPC Shim هم قابل استفاده است.", iid, other, count), 409)
             existing = self.reader.live_inbound_scope(iid)
             if existing is None:
                 self.cli_strict("enable-all", "--inbound-id", str(iid), "--factor", text)
@@ -947,18 +1042,23 @@ class Manager:
 
     # -- client factors
     @_invalidates
-    def set_client(self, email: Any, inbound_id: Any, factor: Any) -> Dict[str, Any]:
+    def set_client(self, email: Any, inbound_id: Any, factor: Any, global_scope: bool = False) -> Dict[str, Any]:
         mail, text = parse_email(email), parse_factor(factor)
+        if global_scope:
+            return self.set_global_client(mail, text)
         iid = parse_id(inbound_id, tr("شناسه اینباند")) if inbound_id not in (None, "") else None
         with self._lock:
             state = self.reader.client_state(mail)
             if state is None:
                 raise FactorError(tr("کلاینتی با ایمیل «{}» پیدا نشد.", mail), 404)
+            if state.get("global_rule"):
+                raise FactorError(tr("برای این کلاینت ضریب سراسری فعال است؛ ابتدا آن را حذف کنید تا ضریب اختصاصی Inbound ثبت شود."), 409)
             iid = iid or state["inbound_id"]
             state = self.reader.client_state(mail, iid)
             self._require_running()
             if state["own_rule"] or state["override"]:
-                # Already governed: update through an override, which wins over any rule or scope.
+                # Legacy per-inbound client factors continue to use an override
+                # when they are already covered by an inbound scope.
                 self.cli_strict("override", "--email", mail, "--inbound-id", str(iid), "--factor", text)
                 mode = "override"
             else:
@@ -966,12 +1066,100 @@ class Manager:
         return {"email": mail, "inbound_id": iid, "factor": text, "mode": mode}
 
     @_invalidates
-    def remove_client(self, email: Any, inbound_id: Any = None) -> Dict[str, Any]:
+    def set_global_client(self, email: Any, factor: Any) -> Dict[str, Any]:
+        """Set one Email-wide factor; it overrides inbound factors on Master and all Nodes.
+
+        Active/paused per-inbound client rules and overrides are removed first because
+        the engine gives overrides a higher precedence than single-user rules. Inbound
+        scopes are intentionally retained as fallbacks for when this global rule is removed.
+        """
+        mail, text = parse_email(email), parse_factor(factor)
+        with self._lock:
+            if self.reader.client_state(mail) is None:
+                raise FactorError(tr("کلاینتی با ایمیل «{}» پیدا نشد.", mail), 404)
+            self._require_running()
+            snapshot = self.reader.client_policy_snapshot(mail)
+            self.tick()
+            changed_rules: List[int] = []
+            changed_overrides: List[int] = []
+            old_global_disabled = False
+            try:
+                for rule in snapshot["rules"]:
+                    iid = int(rule["inbound_id"])
+                    self.cli_strict("disable", "--email", mail, "--inbound-id", str(iid))
+                    changed_rules.append(iid)
+                for override in snapshot["overrides"]:
+                    iid = int(override["inbound_id"])
+                    self.cli_strict("remove-override", "--email", mail, "--inbound-id", str(iid))
+                    changed_overrides.append(iid)
+                if snapshot["global"]:
+                    self.cli_strict("disable", "--email", mail)
+                    old_global_disabled = True
+                self.cli_strict("enable", "--email", mail, "--factor", text)
+            except FactorError as exc:
+                # Best-effort rollback to the exact previous per-client policy set.
+                # Any restored counter baseline starts now; the pre-change tick has
+                # already flushed all pending usage so no traffic is double-applied.
+                warnings = []
+                if old_global_disabled and snapshot["global"]:
+                    old = snapshot["global"]
+                    r = self.cli("enable", "--email", mail, "--factor", old["factor"])
+                    if not r.ok:
+                        warnings.append("global rule: " + (r.err or r.out).strip())
+                    elif old["state"] == "paused":
+                        r = self.cli("pause", "--email", mail)
+                        if not r.ok:
+                            warnings.append("global pause: " + (r.err or r.out).strip())
+                for rule in snapshot["rules"]:
+                    iid = int(rule["inbound_id"])
+                    if iid not in changed_rules:
+                        continue
+                    r = self.cli("enable", "--email", mail, "--inbound-id", str(iid), "--factor", rule["factor"])
+                    if not r.ok and "conflict" in (r.err + r.out).lower():
+                        r = self.cli("override", "--email", mail, "--inbound-id", str(iid), "--factor", rule["factor"])
+                    if not r.ok:
+                        warnings.append("inbound {} rule: {}".format(iid, (r.err or r.out).strip()))
+                    elif rule["state"] == "paused":
+                        r = self.cli("pause", "--email", mail, "--inbound-id", str(iid))
+                        if not r.ok:
+                            warnings.append("inbound {} pause: {}".format(iid, (r.err or r.out).strip()))
+                for override in snapshot["overrides"]:
+                    iid = int(override["inbound_id"])
+                    if iid not in changed_overrides:
+                        continue
+                    r = self.cli("override", "--email", mail, "--inbound-id", str(iid), "--factor", override["factor"])
+                    if not r.ok:
+                        warnings.append("inbound {} override: {}".format(iid, (r.err or r.out).strip()))
+                    elif override["state"] == "paused":
+                        r = self.cli("pause", "--email", mail, "--inbound-id", str(iid))
+                        if not r.ok:
+                            warnings.append("inbound {} override pause: {}".format(iid, (r.err or r.out).strip()))
+                detail = exc.message
+                if warnings:
+                    detail += " | rollback warnings: " + "; ".join(warnings)
+                raise FactorError(tr("تغییر ضریب سراسری ناموفق بود؛ سیاست‌های قبلی تا حد ممکن بازیابی شدند: {}", detail), 422,
+                                  detail=exc.detail or detail)
+        return {"email": mail, "factor": text, "mode": "global_rule", "global": True,
+                "cleared_inbound_rules": changed_rules, "cleared_overrides": changed_overrides}
+
+    @_invalidates
+    def remove_client(self, email: Any, inbound_id: Any = None, global_scope: bool = False) -> Dict[str, Any]:
         mail = parse_email(email)
+        if global_scope:
+            with self._lock:
+                if self.reader.client_state(mail) is None:
+                    raise FactorError(tr("کلاینتی با ایمیل «{}» پیدا نشد.", mail), 404)
+                if not self.reader.client_global_rule(mail):
+                    raise FactorError(tr("برای این کلاینت ضریب سراسری ثبت نشده است."), 404)
+                self.tick()
+                self.cli_strict("disable", "--email", mail)
+            return {"email": mail, "global": True, "removed": ["global_rule"]}
         with self._lock:
             base_state = self.reader.client_state(mail)
             if base_state is None:
                 raise FactorError(tr("کلاینتی با ایمیل «{}» پیدا نشد.", mail), 404)
+            if base_state.get("global_rule"):
+                raise FactorError(tr("برای این کلاینت ضریب سراسری فعال است؛ برای حذف آن از حالت سراسری استفاده کنید."), 409)
             iid = parse_id(inbound_id, tr("شناسه اینباند")) if inbound_id not in (None, "") else base_state["inbound_id"]
             state = self.reader.client_state(mail, iid)
             if not (state and (state["own_rule"] or state["override"])):

@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 from . import __version__, auth, backup, core, settings, update
 from .server import validate_credentials
 
-SOURCE_LABEL = {"single": "rule", "scope": "inbound", "override": "override", "override_idle": "override*",
+SOURCE_LABEL = {"single": "rule", "global_client": "global client", "scope": "inbound", "override": "override", "override_idle": "override*",
                 "excluded": "excluded", "none": "-"}
 
 
@@ -103,7 +103,7 @@ def run(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--size", type=int, default=25)
     p.add_argument("--query", "-q")
     p.add_argument("--inbound", type=int)
-    p.add_argument("--filter", default="all", choices=["all", "factored", "single", "scope", "override", "none", "excluded"])
+    p.add_argument("--filter", default="all", choices=["all", "factored", "global_client", "single", "scope", "override", "none", "excluded"])
     p = sub.add_parser("events", help="audit / review events")
     p.add_argument("--page", type=int, default=1)
     p.add_argument("--size", type=int, default=25)
@@ -119,8 +119,13 @@ def run(argv: Optional[List[str]] = None) -> int:
     p.add_argument("email")
     p.add_argument("inbound_id", type=int, nargs="?")
     p.add_argument("factor")
-    p = sub.add_parser("remove-client", help="remove factor of client(s)")
+    p = sub.add_parser("remove-client", help="remove inbound-specific factor of client(s)")
     p.add_argument("emails", nargs="+")
+    p = sub.add_parser("set-global-client", help="set an email-wide factor across all inbounds and managed Nodes")
+    p.add_argument("email")
+    p.add_argument("factor")
+    p = sub.add_parser("remove-global-client", help="remove the email-wide factor and fall back to inbound factors")
+    p.add_argument("email")
 
     sub.add_parser("events-prune", help="delete the repeated 'auto-enroll skipped' events (caused by overlapping factors)")
     sub.add_parser("clear-all", help="remove every factor")
@@ -192,7 +197,14 @@ def dispatch(args: argparse.Namespace, mgr: core.Manager) -> int:  # noqa: C901 
         result = mgr.set_client(args.email, args.inbound_id, args.factor)
         print("client {} (inbound {}) factor {} via {}".format(result["email"], result["inbound_id"], result["factor"], result["mode"]))
     elif cmd == "remove-client":
-        return _report(mgr.bulk(args.emails, mgr.remove_client), "client factor removed")
+        return _report(mgr.bulk(args.emails, mgr.remove_client), "inbound-specific client factor removed")
+    elif cmd == "set-global-client":
+        result = mgr.set_global_client(args.email, args.factor)
+        print("global client {} factor {} (cleared inbound rules: {}, overrides: {})".format(
+            result["email"], result["factor"], len(result["cleared_inbound_rules"]), len(result["cleared_overrides"])))
+    elif cmd == "remove-global-client":
+        result = mgr.remove_client(args.email, global_scope=True)
+        print("global client {} factor removed; inbound factor fallback restored".format(result["email"]))
     elif cmd == "events-prune":
         print("deleted {} events".format(mgr.prune_events()["deleted"]))
     elif cmd == "clear-all":

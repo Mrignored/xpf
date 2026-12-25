@@ -106,8 +106,8 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   inputs = all(main(), (e) => e.tagName === 'INPUT' && e.attrs.placeholder);
   inputs.find((i) => i.attrs.placeholder === 'ایمیل کلاینت').value = 'user5';
   inputs.find((i) => i.attrs.placeholder.startsWith('ضریب')).value = '1.7';
-  await click(byText(main(), 'button', 'ثبت ضریب')[0]); await tick(800);
-  assert.ok(text(main()).includes('×1.7'), 'client factor visible');
+  await click(byText(main(), 'button', 'ثبت ضریب سراسری')[0]); await tick(800);
+  assert.ok(text(main()).includes('×1.7') && text(main()).includes('ضریب سراسری کلاینت'), 'global client factor visible');
 
   // select two rows, bulk delete
   const rowBoxes = all(main(), (e) => e.tagName === 'INPUT' && e.attrs.type === 'checkbox').slice(1, 3);

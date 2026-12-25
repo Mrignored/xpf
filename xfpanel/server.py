@@ -127,17 +127,24 @@ class Api:
         return self.m.bulk(self._list(body, "ids"), self.m.remove_inbound)
 
     @staticmethod
-    def _client_item(item: Any) -> Tuple[Any, Any]:
+    def _client_item(item: Any) -> Tuple[Any, Any, bool]:
         if not isinstance(item, dict):
             raise core.FactorError(tr("ساختار آیتم کلاینت نامعتبر است."))
-        return item.get("email"), item.get("inbound_id")
+        global_scope = item.get("global") is True or item.get("scope") == "global"
+        return item.get("email"), item.get("inbound_id"), global_scope
 
     def clients_set(self, q: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
         factor = core.parse_factor(body.get("factor"))
-        return self.m.bulk(self._list(body, "items"), lambda it: self.m.set_client(*self._client_item(it), factor))
+        def apply_item(item: Any) -> Dict[str, Any]:
+            email, inbound_id, global_scope = self._client_item(item)
+            return self.m.set_client(email, inbound_id, factor, global_scope=global_scope)
+        return self.m.bulk(self._list(body, "items"), apply_item)
 
     def clients_remove(self, q: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
-        return self.m.bulk(self._list(body, "items"), lambda it: self.m.remove_client(*self._client_item(it)))
+        def remove_item(item: Any) -> Dict[str, Any]:
+            email, inbound_id, global_scope = self._client_item(item)
+            return self.m.remove_client(email, inbound_id, global_scope=global_scope)
+        return self.m.bulk(self._list(body, "items"), remove_item)
 
     def purge(self, q: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
         if body.get("confirm") != "DELETE":

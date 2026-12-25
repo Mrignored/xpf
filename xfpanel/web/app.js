@@ -76,7 +76,8 @@
   const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString(LANG === 'en' ? 'en-GB' : 'fa-IR') : '—');
 
   const SOURCE = {
-    single: [t('ضریب اختصاصی کلاینت'), 'ok'],
+    single: [t('ضریب اختصاصی اینباندی کلاینت'), 'ok'],
+    global_client: [t('ضریب سراسری کلاینت'), 'ok'],
     scope: [t('ضریب اینباند'), ''],
     override: [t('اختصاصی (روی ضریب دیگر)'), 'ok'],
     override_idle: [t('اختصاصی (بدون پوشش فعال)'), 'warn'],
@@ -419,57 +420,62 @@
   // ------------------------------------------------------------------ clients
   async function viewClients(main) {
     const view = { page: 1, size: 25, q: '', inbound_id: '', state: 'all' };
-    const selected = new Map(); // email -> inbound_id
+    const selected = new Map(); // email -> { inbound_id, global }
     const list = h('div');
-    const mailIn = h('input', { class: 'ltr', placeholder: t('ایمیل کلاینت'), style: 'width:220px' });
-    const idIn = h('input', { class: 'ltr', inputmode: 'numeric', placeholder: t('شناسه اینباند (اختیاری)'), style: 'width:190px' });
+    const mailIn = h('input', { class: 'ltr', placeholder: t('ایمیل کلاینت'), style: 'width:260px' });
     const fIn = h('input', { class: 'ltr', inputmode: 'decimal', placeholder: t('ضریب مثلاً 1.5'), style: 'width:140px' });
-    const items = () => [...selected].map(([email, inbound_id]) => ({ email, inbound_id }));
+    const selectedItems = (global) => [...selected].map(([email, scope]) => global
+      ? ({ email, global: true })
+      : ({ email, inbound_id: scope.inbound_id, global: !!scope.global }));
     const bulkSet = h('button', { class: 'btn', disabled: true, onclick: async () => {
-      const f = await askFactor(t('ثبت ضریب برای ') + selected.size + t(' کلاینت'));
+      const f = await askFactor(t('ثبت ضریب سراسری برای ') + selected.size + t(' کلاینت'));
       if (!f) return;
-      try { const r = await api('POST', '/api/clients/set', { items: items(), factor: f }); summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r); selected.clear(); await load(); } catch (e) { fail(e); }
-    } }, t('ثبت ضریب'));
+      try { const r = await api('POST', '/api/clients/set', { items: selectedItems(true), factor: f }); summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r); selected.clear(); await load(); } catch (e) { fail(e); }
+    } }, t('ثبت ضریب سراسری'));
     const bulkDel = h('button', { class: 'btn danger', disabled: true, onclick: async () => {
       if (!await confirmBox(t('ضریب اختصاصی ') + selected.size + t(' کلاینت حذف شود؟'), { danger: true, ok: t('حذف') })) return;
-      try { const r = await api('POST', '/api/clients/remove', { items: items() }); summary(t('حذف ضریب'), r); showFailures(t('خطا در حذف ضریب'), r); selected.clear(); await load(); } catch (e) { fail(e); }
+      try { const r = await api('POST', '/api/clients/remove', { items: selectedItems(false) }); summary(t('حذف ضریب'), r); showFailures(t('خطا در حذف ضریب'), r); selected.clear(); await load(); } catch (e) { fail(e); }
     } }, t('حذف ضریب'));
     const clearSel = h('button', { class: 'btn small', disabled: true, onclick: () => { selected.clear(); load().catch(fail); } }, t('لغو انتخاب'));
     const syncBulk = () => {
       const n = selected.size;
       bulkSet.disabled = bulkDel.disabled = clearSel.disabled = n === 0;
-      bulkSet.textContent = t('ثبت ضریب برای انتخاب‌شده‌ها') + (n ? ' (' + n + ')' : '');
+      bulkSet.textContent = t('ثبت ضریب سراسری برای انتخاب‌شده‌ها') + (n ? ' (' + n + ')' : '');
       bulkDel.textContent = t('حذف ضریب انتخاب‌شده‌ها') + (n ? ' (' + n + ')' : '');
     };
     const reload = debounce(() => load().catch(fail), 300);
     const search = h('input', { class: 'grow', placeholder: t('جستجوی ایمیل'), oninput: (e) => { view.q = e.target.value; view.page = 1; reload(); } });
     const ibFilter = h('input', { class: 'ltr', inputmode: 'numeric', placeholder: t('اینباند'), style: 'width:100px', oninput: (e) => { view.inbound_id = e.target.value.trim(); view.page = 1; reload(); } });
     const stateSel = h('select', { onchange: (e) => { view.state = e.target.value; view.page = 1; load().catch(fail); } },
-      [['all', t('همه')], ['factored', t('دارای ضریب')], ['single', t('ضریب اختصاصی')], ['scope', t('فقط ضریب اینباند')], ['override', t('اختصاصی روی اینباند')], ['none', t('بدون ضریب')], ['excluded', t('مستثنی')]]
+      [['all', t('همه')], ['factored', t('دارای ضریب')], ['global_client', t('ضریب سراسری کلاینت')], ['single', t('ضریب اختصاصی اینباندی کلاینت')], ['scope', t('فقط ضریب اینباند')], ['override', t('اختصاصی روی اینباند')], ['none', t('بدون ضریب')], ['excluded', t('مستثنی')]]
         .map(([v, l]) => h('option', { value: v }, l)));
 
-    const addForm = h('div', { class: 'card' }, h('h2', {}, t('ثبت ضریب برای یک کلاینت')),
-      h('p', {}, t('ایمیل کلاینت و (در صورت نیاز) شناسه اینباند را وارد کنید. اگر شناسه اینباند خالی باشد از روی ایمیل پیدا می‌شود.')),
-      h('div', { class: 'row' }, mailIn, idIn, fIn, h('button', { class: 'btn primary', onclick: async () => {
+    const addForm = h('div', { class: 'card' }, h('h2', {}, t('ضریب اختصاصی سراسری کلاینت')),
+      h('p', {}, t('این ضریب بر تمام Inboundها و تمام Nodeهای متصل به Master برای این ایمیل اعمال می‌شود و ضریب Inbound را نادیده می‌گیرد.')),
+      h('div', { class: 'row' }, mailIn, fIn, h('button', { class: 'btn primary', onclick: async () => {
         const f = fIn.value.trim();
         if (!mailIn.value.trim() || !f) { toast(t('ایمیل و ضریب را وارد کنید.'), 'bad'); return; }
         try {
-          const r = await api('POST', '/api/clients/set', { items: [{ email: mailIn.value.trim(), inbound_id: idIn.value.trim() }], factor: f });
-          summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r);
-          if (!r.failed.length) { mailIn.value = ''; idIn.value = ''; fIn.value = ''; }
+          const r = await api('POST', '/api/clients/set', { items: [{ email: mailIn.value.trim(), global: true }], factor: f });
+          summary(t('ثبت ضریب سراسری'), r); showFailures(t('خطا در ثبت ضریب'), r);
+          if (!r.failed.length) { mailIn.value = ''; fIn.value = ''; }
           await load();
         } catch (e) { fail(e); }
-      } }, t('ثبت ضریب'))));
+      } }, t('ثبت ضریب سراسری'))));
 
     const load = async () => {
       const p = await api('GET', '/api/clients?' + query(view));
       const keys = p.items.map((c) => c.email);
-      const all = h('input', { type: 'checkbox', checked: keys.length > 0 && keys.every((k) => selected.has(k)), onchange: (e) => { p.items.forEach((c) => (e.target.checked ? selected.set(c.email, c.inbound_id) : selected.delete(c.email))); syncBulk(); load().catch(fail); } });
+      const all = h('input', { type: 'checkbox', checked: keys.length > 0 && keys.every((k) => selected.has(k)), onchange: (e) => {
+        p.items.forEach((c) => (e.target.checked ? selected.set(c.email, { inbound_id: c.inbound_id, global: !!c.global_client }) : selected.delete(c.email)));
+        syncBulk(); load().catch(fail);
+      } });
       const rows = p.items.map((c) => {
         const [label, kind] = SOURCE[c.source] || [c.source, ''];
-        const own = c.source === 'single' || c.source === 'override' || c.source === 'override_idle' || (c.source === 'multi' && ['single', 'override'].includes(c.primary_source));
+        const own = c.global_client || c.source === 'single' || c.source === 'override' || c.source === 'override_idle' || (c.source === 'multi' && ['single', 'override'].includes(c.primary_source));
+        const selection = { inbound_id: c.inbound_id, global: !!c.global_client };
         return h('tr', { class: selected.has(c.email) ? 'selected' : '' },
-          h('td', {}, h('input', { type: 'checkbox', checked: selected.has(c.email), onchange: (e) => { e.target.checked ? selected.set(c.email, c.inbound_id) : selected.delete(c.email); syncBulk(); e.target.closest('tr').classList.toggle('selected', e.target.checked); } })),
+          h('td', {}, h('input', { type: 'checkbox', checked: selected.has(c.email), onchange: (e) => { e.target.checked ? selected.set(c.email, selection) : selected.delete(c.email); syncBulk(); e.target.closest('tr').classList.toggle('selected', e.target.checked); } })),
           h('td', { class: 'ltr' }, c.email, c.enable ? null : h('span', { class: 'tag bad', style: 'margin-inline-start:6px' }, t('غیرفعال'))),
           h('td', { class: 'ltr' }, (c.inbound_ids || [c.inbound_id]).join(', ')), h('td', { class: 'ltr' }, bytes((c.up || 0) + (c.down || 0))),
           h('td', {}, factorBadge(c.factor, c.state, c.multi_factors)),
@@ -477,13 +483,17 @@
           h('td', {}, h('div', { class: 'actions' },
             h('button', { class: 'btn small', onclick: async () => {
               const primarySource = c.source === 'multi' ? c.primary_source : c.source;
-              const f = await askFactor((own ? t('ویرایش') : t('ثبت')) + t(' ضریب ') + c.email, own ? (c.primary_factor || c.factor) : '', primarySource === 'scope' ? t('این کلاینت اکنون ضریب اینباند را دارد؛ ثبت ضریب، ضریب اختصاصی روی آن می‌گذارد.') : '');
+              const f = await askFactor((c.global_client ? t('ویرایش ضریب سراسری ') : t('ثبت ضریب سراسری برای ')) + c.email,
+                c.global_client ? (c.base_factor || c.factor) : '',
+                t('این ضریب برای تمام Inboundها و Nodeهای این کلاینت جایگزین ضریب Inbound می‌شود.'));
               if (!f) return;
-              try { const r = await api('POST', '/api/clients/set', { items: [{ email: c.email, inbound_id: c.inbound_id }], factor: f }); summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r); await load(); } catch (e) { fail(e); }
-            } }, own ? t('ویرایش') : t('ثبت ضریب')),
+              try { const r = await api('POST', '/api/clients/set', { items: [{ email: c.email, global: true }], factor: f }); summary(t('ثبت ضریب سراسری'), r); showFailures(t('خطا در ثبت ضریب'), r); await load(); } catch (e) { fail(e); }
+            } }, c.global_client ? t('ویرایش سراسری') : t('ضریب سراسری')),
             own ? h('button', { class: 'btn small danger', onclick: async () => {
               if (!await confirmBox(t('ضریب اختصاصی ') + c.email + t(' حذف شود؟'), { danger: true, ok: t('حذف') })) return;
-              try { const r = await api('POST', '/api/clients/remove', { items: [{ email: c.email, inbound_id: c.inbound_id }] }); summary(t('حذف ضریب'), r); showFailures(t('خطا در حذف ضریب'), r); selected.delete(c.email); await load(); } catch (e) { fail(e); }
+              try { const target = c.global_client ? { email: c.email, global: true } : { email: c.email, inbound_id: c.inbound_id };
+                const r = await api('POST', '/api/clients/remove', { items: [target] }); summary(t('حذف ضریب'), r); showFailures(t('خطا در حذف ضریب'), r); selected.delete(c.email); await load();
+              } catch (e) { fail(e); }
             } }, t('حذف')) : null)));
       });
       clear(list).append(

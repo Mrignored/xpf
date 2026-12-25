@@ -1,54 +1,42 @@
-# انتشار XPF 1.5.4 و کنترل رشد دیتابیس فاکتور
+# انتشار XPF 1.6.0 و ارتقای امن Master/Node
 
-این راهنما برای مخزن `Mrignored/xpf`، شاخه‌ی `main`، سرور Master با SQLite، حدود ۳۰۰ کلاینت و موتور XuiFactor `0.7.0` نوشته شده است. فرض بر این است که روی سرور XPF `1.5.3` نصب است.
+این راهنما برای انتشار نسخه‌ی `1.6.0` در مخزن عمومی `Mrignored/xpf` و سپس ارتقای نصب موجود نوشته شده است. در این نسخه، ضریب اختصاصی کلاینت بر اساس Email در تمام Inboundهای Master و Nodeهای مدیریت‌شده سراسری است.
 
-## این به‌روزرسانی چه می‌کند؟
+## تغییر رفتار در 1.6.0
 
-- نسخه‌ی پنل را به `1.5.4` ارتقا می‌دهد.
-- در صفحه‌ی «نگهداری و حذف» کارت «کنترل رشد دیتابیس فاکتور» اضافه می‌کند.
-- فاصله‌ی Poll را از داشبورد روی `5s`، `10s`، `15s` یا `30s` تنظیم می‌کند.
-- مدت نگهداری رویدادهای Audit را از داشبورد روی `6h`، `12h`، `24h`، `3d`، `7d` یا `30d` تنظیم می‌کند.
-- `auto_cleanup` را روشن نگه می‌دارد.
-- اندازه‌ی دیتابیس، WAL/SHM، تعداد کل رویدادها و تعداد `traffic_applied` را در صورت درخواست دستی نمایش می‌دهد. شمارش رویدادها فقط با زدن دکمه‌ی «تازه‌سازی آمار دیتابیس» اجرا می‌شود تا باز کردن صفحه خودش اسکن سنگین ایجاد نکند.
-- تنظیمات SQLite، مسیر دیتابیس، Ruleها، Overrideها و شمارنده‌های اصلی 3x-ui را پاک یا صفر نمی‌کند.
+اولویت ضریب برای هر کلاینت:
 
-برای شروع روی سروری با حدود ۳۰۰ کلاینت، پیشنهاد اولیه `poll_interval=15s` و `audit_retention=24h` است. نگهداری ۲۴ ساعته، داده‌ی کافی برای شاخص «تأثیر ترافیک در ۲۴ ساعت اخیر» نگه می‌دارد. این تنظیمات رشد را محدود می‌کنند اما تضمین نمی‌کنند دیتابیس هیچ‌وقت بزرگ نشود؛ میزان رشد به تعداد کلاینت‌های فعال و میزان تغییر ترافیک در هر Poll بستگی دارد.
+1. اگر برای Email کلاینت ضریب سراسری وجود داشته باشد، همان ضریب در تمام Inboundها و Nodeهای متصل به Master اعمال می‌شود؛ ضریب Inbound نادیده گرفته می‌شود.
+2. اگر ضریب سراسری وجود نداشته باشد، ضریب Inbound مربوط به مصرف اعمال می‌شود.
+3. اگر ضریب Inbound هم وجود نداشته باشد، ضریب مؤثر `1` است.
 
-**این نسخه را لازم نیست با `clear-all` یا `purge` نصب کنید.** این‌ها دستورهای حذف Rule/Metadata هستند و برای آپدیت معمولی از 1.5.3 به 1.5.4 لازم نیستند. اگر قبلاً پاک‌سازی کرده‌اید، مشکلی نیست؛ اگر Ruleهای فعالی دارید که می‌خواهید نگه دارید، آن‌ها را حذف نکنید.
+با ثبت ضریب سراسری از پنل، Ruleهای قدیمیِ اختصاصی آن Email در سطح Inbound و Overrideهای همان Email حذف/غیرفعال می‌شوند تا نتوانند اولویت بالاتری از قانون سراسری بگیرند. Scopeهای Inbound حذف نمی‌شوند. با `remove-global-client` ضریب سراسری برداشته می‌شود و کلاینت دوباره از ضریب Inbound یا مقدار پیش‌فرض `1` استفاده می‌کند.
+
+**محدودیت مهم Xray:** شمارنده‌ی عادی Xray بر اساس Email تجمیع می‌شود. اگر یک کلاینت روی دو Inbound یک میزبان فیزیکی مشترک باشد و ضرایب مؤثر متفاوتی داشته باشند (مثلاً یکی Scope با ضریب `1.5` و دیگری بدون Scope با ضریب پیش‌فرض `1`)، شمارنده‌ی معمولی نمی‌تواند بایت‌ها را تفکیک کند و موتور با `multi_inbound_policy=skip` از حدس‌زدن خودداری می‌کند. اگر برای همه Inboundهای مشترک Scope فعال با ضریب یکسان و صریح تعریف شود، موتور 0.7.0 آن را می‌پذیرد؛ پنل نیز Scope جدید با ضریب متفاوت از Scope فعالِ هم‌پوشان را رد می‌کند. Xray gRPC Shim می‌تواند برای ترافیک Xray محلیِ پروتکل‌های پشتیبانی‌شده این تفکیک را انجام دهد؛ برای چند Inbound روی یک Node راهکار عمومی معادل از Master وجود ندارد. Inboundهای روی Nodeهای فیزیکی متفاوت با شمارنده‌های `node_client_traffics` مستقل‌اند.
 
 ---
 
-## بخش A — انتشار در GitHub از Windows
+## بخش A — آماده‌سازی سورس و انتشار در GitHub از Windows
 
-### 1) آماده‌سازی مخزن
+### 1) فایل‌ها و مسیرها
 
-PowerShell را باز کنید:
-
-```powershell
-$Repo = "$HOME\Desktop\xpf"
-$Zip = "$HOME\Downloads\xpf-v1.5.4-full-source.zip"
-$Unpack = "$HOME\Downloads\xpf-v1.5.4-unpacked"
-$Source = "$Unpack\xpf-v1.5.4"
-
-Test-Path "$Repo\.git"
-Test-Path $Zip
-```
-
-هر دو باید `True` باشند. سپس:
+ZIP کامل و فایل `.sha256` همراه آن را در Downloads قرار دهید. مسیر Clone مخزن را در خط اول تنظیم کنید:
 
 ```powershell
-Set-Location $Repo
-git status --short
-```
-
-خروجی `git status --short` باید خالی باشد. اگر تغییر محلی نشان داد، قبل از ادامه آن را بررسی و ذخیره کنید؛ فایل‌های بسته‌ی جدید جایگزین فایل‌های مخزن می‌شوند.
-
-### 2) بررسی Hash و استخراج ZIP
-
-Hash مورد انتظار ZIP را با مقدار داخل فایل `.sha256` همراه ZIP تطبیق دهید. سپس:
-
-```powershell
+$Repo = "$HOME\Desktop\xpf"   # این مسیر را با مسیر واقعی Clone خودت عوض کن
+$Zip = "$HOME\Downloads\xpf-v1.6.0-full-source.zip"
 $HashFile = "$Zip.sha256"
+$Unpack = "$HOME\Downloads\xpf-v1.6.0-unpacked"
+$Source = "$Unpack\xpf-v1.6.0"
+
+if (!(Test-Path "$Repo\.git")) { throw "Git clone not found: $Repo" }
+if (!(Test-Path $Zip)) { throw "ZIP not found: $Zip" }
+if (!(Test-Path $HashFile)) { throw "SHA256 file not found: $HashFile" }
+```
+
+### 2) بررسی Hash آرشیو و استخراج
+
+```powershell
 $ExpectedHash = (Get-Content $HashFile -Raw).Trim().Split()[0].ToLower()
 $ActualHash = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
 if ($ActualHash -ne $ExpectedHash) { throw "ZIP SHA256 mismatch" }
@@ -59,6 +47,7 @@ Expand-Archive -Path $Zip -DestinationPath $Unpack -Force
 $Required = @(
   "install.sh",
   "xfpanel\__init__.py",
+  "xfpanel\core.py",
   "tests\test_panel.py",
   "vendor\xui-factor_v0.7.0_linux_amd64.tar.gz",
   ".github\workflows\release.yml"
@@ -66,29 +55,42 @@ $Required = @(
 foreach ($File in $Required) {
   if (!(Test-Path (Join-Path $Source $File))) { throw "Missing file: $File" }
 }
+Select-String -Path (Join-Path $Source "xfpanel\__init__.py") -Pattern '__version__'
 ```
 
-### 3) به‌روزرسانی Clone محلی
+نسخه باید `1.6.0` باشد. Hash باینری رسمی AMD64 که داخل بسته است باید این مقدار باشد:
+
+```text
+c1b4a79e79790e475bffac9c289f596ac45620d3d1578b115a104561a2b0eab3
+```
+
+### 3) بررسی وضعیت Clone و ساخت شاخه‌ی بازگشت
 
 ```powershell
 Set-Location $Repo
+git status --short
+```
+
+قبل از ادامه، خروجی باید خالی باشد. اگر فایل تغییرکرده یا Untracked وجود دارد، اول آن‌ها را Commit یا جداگانه ذخیره کن. سپس:
+
+```powershell
 git fetch origin
 git switch main
 git pull --ff-only origin main
-if (!(git branch --list "backup/pre-v1.5.4")) { git branch backup/pre-v1.5.4 }
+if (!(git branch --list "backup/pre-v1.6.0")) {
+  git branch backup/pre-v1.6.0
+}
 ```
 
-### 4) کپی سورس جدید روی Clone
+این شاخه نسخه‌ی فعلی Clone را نگه می‌دارد. خود Git history نیز در Push حفظ خواهد شد.
+
+### 4) جایگزینی سورس
 
 ```powershell
 robocopy $Source $Repo /MIR /XD "$Repo\.git" /XF *.pyc
 if ($LASTEXITCODE -ge 8) { throw "Robocopy failed with exit code $LASTEXITCODE" }
 Set-Location $Repo
-```
 
-### 5) کنترل نسخه و موتور
-
-```powershell
 Select-String -Path .\xfpanel\__init__.py -Pattern '__version__'
 (Get-FileHash .\vendor\xui-factor_v0.7.0_linux_amd64.tar.gz -Algorithm SHA256).Hash.ToLower()
 git diff --check
@@ -96,138 +98,104 @@ git status --short
 git diff --stat
 ```
 
-نسخه باید `1.5.4` و Hash موتور باید این باشد:
+`robocopy /MIR` فایل‌های قدیمی خارج از `.git` را هم حذف می‌کند تا Clone دقیقاً با ZIP نسخه‌ی جدید منطبق شود؛ به همین دلیل بررسی Clean بودن Clone و ساخت شاخه‌ی پشتیبان در مرحله‌ی قبل الزامی است.
 
-```text
-c1b4a79e79790e475bffac9c289f596ac45620d3d1578b115a104561a2b0eab3
-```
-
-### 6) Commit و Push
+### 5) Commit و Push
 
 ```powershell
 git add -A
 git diff --cached --stat
-git commit -m "v1.5.4: factor database retention controls"
+git commit -m "v1.6.0: global per-client traffic factors"
 git push origin main
 ```
 
-### 7) انتظار برای GitHub Actions
+### 6) GitHub Actions و Release
 
-صفحه‌ی [Actions مخزن](https://github.com/Mrignored/xpf/actions) را باز کنید. Workflow با موتور واقعی 0.7.0 تست‌های Python، بررسی ترجمه‌ها و UI smoke را اجرا می‌کند. فقط در صورت موفقیت همه‌ی مراحل، تگ `v1.5.4` و Release به‌صورت خودکار ساخته می‌شود. تگ را دستی نسازید.
+Workflow موجود در `.github/workflows/release.yml` پس از Push به `main`، باینری رسمی XuiFactor `0.7.0` را دریافت و SHA-256 آن را بررسی می‌کند؛ سپس تست‌های Python integration، بررسی ترجمه‌ها و UI smoke را اجرا می‌کند. فقط اگر Job موفق شود، نسخه را از `xfpanel/__init__.py` می‌خواند و Release جدید `v1.6.0` را به‌صورت خودکار می‌سازد. **Tag را دستی نساز.**
 
-[مشاهده‌ی Releases](https://github.com/Mrignored/xpf/releases)
+- [GitHub Actions](https://github.com/Mrignored/xpf/actions)
+- [GitHub Releases](https://github.com/Mrignored/xpf/releases)
+
+اگر تستی قرمز شد، قبل از هر ارتقای سرور علت آن را در Actions بررسی کن. در صورت شکست Job، Release ساخته نمی‌شود.
 
 ---
 
-## بخش B — ارتقا از داشبورد روی Master
+## بخش B — ارتقای امن روی Master
 
-### 1) قبل از آپدیت بکاپ بگیرید
+### 1) پیش‌نیاز و بکاپ
 
-روی Master اجرا کنید:
+این ارتقا را روی Master انجام بده؛ در ساختار Master/Node موتور XuiFactor فقط روی Master اجرا می‌شود. پیش از هر کاری:
 
 ```bash
 sudo xfp backup --full
+sudo xfp backup
+sudo xfp doctor
+sudo xfp node-factor status
 ```
 
-مسیر چاپ‌شده را نگه دارید و وجود فایل و حجم غیرصفر آن را بررسی کنید. بهتر است فایل بکاپ را به کامپیوتر یا فضای خارج از VPS هم منتقل کنید.
+مسیر هر دو بکاپ را نگه دار و وجود فایل‌های غیرخالی را بررسی کن. بکاپ کامل دیتابیس 3x-ui مهم است، چون تغییر ضریب مصرف را به شمارنده‌ی اصلی `client_traffics` اضافه می‌کند و حذف Ruleها آن بایت‌های قبلاً اعمال‌شده را برنمی‌گرداند.
 
-### 2) آپدیت داشبورد
+### 2) ارتقای پنل
 
-1. مطمئن شوید GitHub Release `v1.5.4` ساخته شده و همه‌ی مراحل Actions سبز هستند.
-2. وارد داشبورد XPF روی Master شوید.
-3. «بررسی بروزرسانی» را بزنید.
-4. باید `v1.5.4` نمایش داده شود؛ گزینه‌ی «بروزرسانی به این نسخه» را اجرا کنید.
-5. بعد از برگشت پنل، نسخه‌ی آن باید `1.5.4` باشد.
+بعد از آنکه Release `v1.6.0` ساخته شد:
 
-اگر مخزن آپدیت روی پنل تنظیم نشده، از SSH اجرا کنید:
+1. در داشبورد XPF گزینه‌ی «بررسی بروزرسانی» را بزن.
+2. مطمئن شو نسخه‌ی پیشنهادی `v1.6.0` است.
+3. «بروزرسانی به این نسخه» را اجرا کن.
+4. بعد از بالا آمدن پنل، نسخه و سلامت را بررسی کن:
+
+```bash
+sudo xfp doctor
+sudo xfp node-factor status
+sudo systemctl status xui-factor --no-pager
+sudo xui-factor --config /etc/xui-factor/config.json report
+```
+
+اگر مخزن آپدیت روی پنل مشخص نشده است:
 
 ```bash
 sudo xfp set-repo Mrignored/xpf
 ```
 
-سپس دوباره از داشبورد بررسی آپدیت را بزنید.
+**برای این ارتقا `xfp clear-all` یا `xfp purge` اجرا نکن.** آپدیت 1.6.0 نباید Ruleها، Overrideهای جاری، شمارنده‌ها یا دیتابیس 3x-ui را پاک کند. موتور رسمی `0.7.0` نیز لازم نیست دوباره نصب شود.
 
-**برای این آپدیت `sudo xfp clear-all` یا `sudo xfp purge` اجرا نکنید.** updater پنل را جایگزین می‌کند و موتور `0.7.0` و تنظیمات قبلی را در صورت هم‌نسخه بودن حفظ می‌کند. Ruleها و شمارنده‌های 3x-ui باید باقی بمانند.
+### 3) تنظیم ضریب سراسری یک کلاینت
 
-### 3) کنترل نسخه و سلامت موتور
+از پنل، صفحه‌ی «ضریب کلاینت‌ها»، قسمت «ضریب اختصاصی سراسری کلاینت» را باز کن. Email و ضریب را وارد کن. این مقدار برای تمام Inboundها و Nodeهای متصل به Master اعمال می‌شود و ضریب Inbound را جایگزین می‌کند.
+
+معادل CLI:
 
 ```bash
-sudo /usr/local/bin/xui-factor version
-sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json doctor
-sudo xfp doctor
-sudo xfp node-factor status
-sudo systemctl status xui-factor --no-pager
+sudo xfp set-global-client 'client_x@example.com' 2
 ```
 
-در ساختار Master/Node، موتور فقط روی Master اجرا شود و `factor_on_managed_node` روی Master خاموش باشد. روی Node موتور دوم نصب نکنید.
+برای حذف ضریب سراسری و بازگشت به ضریب Inbound:
+
+```bash
+sudo xfp remove-global-client 'client_x@example.com'
+```
+
+برای بررسی Rule و ضریب مؤثر موتور:
+
+```bash
+sudo xui-factor --config /etc/xui-factor/config.json explain --email 'client_x@example.com' --inbound-id 32
+sudo xui-factor --config /etc/xui-factor/config.json report
+```
+
+`explain` را برای یک Inbound محلی و در صورت نیاز برای یک Inbound روی Node اجرا کن؛ در هر دو باید ضریب سراسری Email دیده شود. برای تست مصرف واقعی، پیش و پس از مصرف جدید، شمارنده‌های کلاینت و گزارش Factor را مقایسه کن.
+
+### 4) رفتار کلاینت‌هایی که قبلاً ضریب اختصاصی داشتند
+
+ارتقای پنل به‌تنهایی Ruleهای قبلی را خودکار به حالت سراسری تبدیل نمی‌کند. برای هر کلاینتی که باید ضریب سراسری داشته باشد، همان Email را در فرم جدید وارد کن یا دستور `set-global-client` را اجرا کن. پنل در همان عملیات Ruleهای Inbound-محور و Overrideهای قدیمی همان Email را پاک می‌کند و Scopeهای Inbound را نگه می‌دارد.
+
+اگر قبلاً فقط ضریب Inbound تعریف کرده‌ای و کلاینت ضریب اختصاصی ندارد، لازم نیست کاری انجام بدهی؛ همان ضریب Inbound ادامه پیدا می‌کند و در نبود آن ضریب `1` است.
 
 ---
 
-## بخش C — تنظیم نگهداری از داشبورد
+## مرزهای فنی که باید قبل از تعریف ضرایب بدانی
 
-در داشبورد XPF به صفحه‌ی «نگهداری و حذف» بروید. کارت «کنترل رشد دیتابیس فاکتور» اضافه شده است.
-
-برای شروع با حدود ۳۰۰ کلاینت:
-
-| گزینه | مقدار پیشنهادی |
-|---|---:|
-| فاصله بررسی ترافیک (Poll) | `15s` |
-| مدت نگهداری Audit | `24h` |
-| پاکسازی خودکار | روشن |
-
-1. مقدار Poll را روی `15s` قرار دهید.
-2. مدت نگهداری را روی `24h` بگذارید.
-3. «ذخیره تنظیمات نگهداری» را بزنید و تأیید کنید. اگر سرویس فاکتور فعال باشد یک Restart کوتاه انجام می‌شود؛ Ruleها و شمارنده‌ها حذف یا صفر نمی‌شوند.
-4. برای مشاهده‌ی آمار، «تازه‌سازی آمار دیتابیس» را بزنید. اندازه‌ی DB/WAL و تعداد رویدادها نمایش داده می‌شود. شمارش سنگین فقط با همین دکمه انجام می‌شود.
-
-نگهداری `24h` برای حفظ شاخص ۲۴ ساعت اخیر پیشنهاد می‌شود. اگر حجم همچنان زیاد بود، می‌توانید `12h` یا `6h` انتخاب کنید؛ اما در آن صورت شاخص مصرف اضافه‌ی ۲۴ ساعته دیگر تاریخچه‌ی کامل ۲۴ ساعت را نخواهد داشت.
-
----
-
-## بخش D — پاک‌سازی رویدادهای قدیمی و کاهش حجم فایل SQLite
-
-کاهش مدت نگهداری باعث می‌شود رویدادهای قدیمی در اجرای پاک‌سازی بعدی حذف شوند. برای اجرای پاک‌سازی دستی، ابتدا یک بکاپ کامل جدید بگیرید:
-
-```bash
-sudo xfp backup --full
-```
-
-ابتدا فقط پیش‌نمایش بگیرید:
-
-```bash
-sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json cleanup --dry-run
-```
-
-خروجی را بررسی کنید. اگر فقط رکوردهای قدیمی/منقضی مطابق Retention حذف می‌شوند، پاک‌سازی واقعی:
-
-```bash
-sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json cleanup
-```
-
-برای جمع‌کردن فضای خالی داخل فایل SQLite، در زمان کم‌ترافیک و فقط بعد از بکاپ معتبر:
-
-```bash
-sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json cleanup --vacuum
-```
-
-`VACUUM` ممکن است مدتی دیتابیس را قفل کند و فضای موقت دیسک بخواهد؛ در ساعت خلوت اجرا شود. این دستور فضای فایل DB را فشرده می‌کند، نه اینکه شمارنده‌های مصرف را بازنویسی کند.
-
-### بررسی اندازه دیتابیس و رویدادها
-
-```bash
-du -h /etc/x-ui/x-ui.db*
-sqlite3 /etc/x-ui/x-ui.db "SELECT event_type, COUNT(*) FROM xui_factor_events GROUP BY event_type ORDER BY COUNT(*) DESC;"
-sqlite3 /etc/x-ui/x-ui.db "PRAGMA integrity_check;"
-```
-
-اگر مسیر دیتابیس تو سفارشی است، مسیر واقعی را از `/etc/xui-factor/config.json` یا تنظیمات سرویس 3x-ui بخوان و در فرمان‌ها جایگزین کن.
-
----
-
-## نکته درباره‌ی بکاپ ۶۵۰ مگابایتی قبلی
-
-چون دیتابیس قبلی بعد از `purge` حذف شده، عامل ۶۵۰ مگابایت را دیگر نمی‌توان با قطعیت از روی همان DB اندازه‌گیری کرد. جدول `xui_factor_events` مظنون مهمی است، چون رویدادهای `traffic_applied` در هر بار اعمال ترافیک ثبت می‌شوند؛ اما فقط با اندازه‌گیری دوره‌ای می‌توان سهم دقیق آن را اثبات کرد.
-
-این نسخه آمار تعداد و حجم جدول رویدادها را در داشبورد نشان می‌دهد تا اگر رشد دوباره شروع شد، منشأ آن قابل تشخیص باشد. `15s` و `24h` برای کاهش چشمگیر نگهداری غیرضروری پیشنهاد شده‌اند، نه تضمین مطلق اینکه دیتابیس هرگز بزرگ نشود.
-
-در صورت مشاهده‌ی رشد غیرعادی، قبل از VACUUM بکاپ بگیرید و خروجی آمار داشبورد، `du -h /etc/x-ui/x-ui.db*` و Query شمارش رویدادها را بررسی کنید.
+- یک Email با ضریب سراسری واحد می‌تواند روی Inboundهای محلی Master و Nodeهای فیزیکی متفاوت باشد؛ موتور برای Nodeهای متصل، آمار `node_client_traffics` را جداگانه می‌خواند.
+- دو Inbound روی همان میزبان با ضریب‌های مؤثر متفاوت برای یک Email، با شمارنده‌ی عادی Xray قابل تفکیک نیستند؛ برای نمونه یک Inbound با Scope ضریب ۱٫۵ و Inbound دیگر بدون Scope با ضریب پیش‌فرض ۱ باعث `multi_inbound_policy=skip` می‌شود. اگر همه Inboundهای مشترک Scope فعال با ضریب یکسان و صریح داشته باشند، موتور این حالت را می‌پذیرد؛ پنل نیز ثبت Scope جدید با ضریب متفاوت از Scope فعال هم‌پوشان را رد می‌کند.
+- برای Inboundهای محلی Master، Xray gRPC Shim فقط برای پروتکل‌های پشتیبانی‌شده می‌تواند تفکیک انجام دهد. در یک Node راه‌دور که چند Inbound دارد، آمار Node در Master به‌صورت Inbound تفکیک نشده است؛ پس برای همان کلاینت، ضریب‌های متضاد روی Inboundهای همان Node قابل محاسبه‌ی دقیق نیستند.
+- Exclude صریح موتور همچنان از ضریب سراسری هم اولویت بالاتری دارد؛ این رفتار محافظتی موتور است.
+- موتور رسمی XuiFactor در این انتشار تغییر نمی‌کند؛ تغییرات 1.6.0 در کنترل‌پلین XPF است و با باینری واقعی `0.7.0` تست می‌شود.

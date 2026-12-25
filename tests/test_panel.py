@@ -208,6 +208,98 @@ class PanelTest(unittest.TestCase):
         _, data = self.c.post("/api/inbounds/set", {"ids": [99], "factor": "2"})
         self.assertEqual(data["ok"], 0)
 
+    def test_global_client_factor_overrides_inbound_scope_and_falls_back_when_removed(self):
+        # user1 is covered by inbound 1, but a global email rule must win over
+        # that scope and any previously-created per-inbound override.
+        status, data = self.c.post("/api/inbounds/set", {"ids": [1], "factor": "1.5"})
+        self.assertEqual((status, data["ok"]), (200, 1))
+        status, data = self.c.post("/api/clients/set", {"items": [{"email": "user1", "inbound_id": 1}], "factor": "3"})
+        self.assertEqual((status, data["ok"]), (200, 1))
+        self.assertEqual(self.mgr.reader.client_state("user1", 1)["override"], True)
+
+        status, data = self.c.post("/api/clients/set", {"items": [{"email": "user1", "global": True}], "factor": "2"})
+        self.assertEqual((status, data["ok"], data["failed"]), (200, 1, []), data)
+        state = self.mgr.reader.client_state("user1", 1)
+        self.assertTrue(state["global_rule"])
+        self.assertFalse(state["override"])
+        self.assertIsNotNone(self.mgr.reader.live_inbound_scope(1))  # inbound fallback remains intact
+        decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+        self.assertTrue(decision.ok, decision.err)
+        self.assertIn("2", decision.out)
+
+        _, clients = self.c.get("/api/clients?q=user1")
+        item = clients["items"][0]
+        self.assertEqual((item["source"], item["factor"], item["global_client"]), ("global_client", "2", True))
+        _, filtered = self.c.get("/api/clients?inbound_id=1&q=user1")
+        self.assertEqual((filtered["items"][0]["source"], filtered["items"][0]["factor"]), ("global_client", "2"))
+
+        status, data = self.c.post("/api/clients/remove", {"items": [{"email": "user1", "global": True}]})
+        self.assertEqual((status, data["ok"], data["failed"]), (200, 1, []), data)
+        self.assertFalse(self.mgr.reader.client_state("user1", 1)["global_rule"])
+        _, clients = self.c.get("/api/clients?q=user1")
+        self.assertEqual((clients["items"][0]["source"], clients["items"][0]["factor"]), ("scope", "1.5"))
+
+    def test_global_client_conversion_clears_legacy_inbound_rule(self):
+        # A legacy single-client rule on one inbound is converted to the global
+        # email rule; it must not block or out-rank the global rule.
+        self.mgr.set_client("user2", 1, "3")
+        result = self.mgr.set_global_client("user2", "2.25")
+        self.assertEqual(result["mode"], "global_rule")
+        self.assertEqual(result["cleared_inbound_rules"], [1])
+        conn = sqlite3.connect(DB)
+        try:
+            rows = conn.execute("SELECT inbound_id, factor_ppm FROM xui_factor_rules WHERE email='user2' AND state='active'").fetchall()
+        finally:
+            conn.close()
+        self.assertIn((0, 2250000), rows)
+        self.assertNotIn((1, 3000000), rows)
+        state = self.mgr.reader.client_state("user2", 1)
+        self.assertTrue(state["global_rule"])
+        with self.assertRaises(core.FactorError):
+            self.mgr.set_client("user2", 1, "4")
+
+    def test_same_host_overlapping_inbounds_allow_same_active_factor(self):
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(1,2,'',0)")
+        conn.commit(); conn.close()
+        self.mgr.set_inbound(1, "1.5")
+        second = self.mgr.set_inbound(2, "1.5")
+        self.assertEqual(second["factor"], "1.5")
+        decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+        self.assertTrue(decision.ok, decision.err)
+        self.assertIn("effective factor: 1.5", decision.out)
+
+    def test_engine_skips_when_one_shared_inbound_uses_default_factor_one(self):
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(1,2,'',0)")
+        conn.commit(); conn.close()
+        self.mgr.set_inbound(1, "1.5")
+        decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+        self.assertTrue(decision.ok, decision.err)
+        self.assertIn("inbound 1 (factor 1.5), inbound 2 (factor 1)", decision.out)
+        self.assertIn("skipped under multi_inbound_policy=skip", decision.out)
+
+    def test_global_client_factor_resolves_same_host_multi_inbound_conflict(self):
+        # Reproduce the user's case: same e-mail on two inbounds of one host,
+        # with different inbound factors. Ordinary Xray counters must skip it;
+        # the global per-email rule must then take precedence on both inbounds.
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(1,2,'',0)")
+        conn.commit(); conn.close()
+        self.mgr.cli_strict("enable-all", "--inbound-id", "1", "--factor", "1")
+        self.mgr.cli_strict("enable-all", "--inbound-id", "2", "--factor", "1.5")
+
+        before = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+        self.assertTrue(before.ok, before.err)
+        self.assertIn("skipped under multi_inbound_policy=skip", before.out)
+
+        self.mgr.set_global_client("user1", "2")
+        for inbound_id in (1, 2):
+            decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", str(inbound_id))
+            self.assertTrue(decision.ok, decision.err)
+            self.assertIn("effective factor: 2", decision.out)
+            self.assertNotIn("skipped under multi_inbound_policy=skip", decision.out)
+
     def test_inbound_scope_and_client_override(self):
         _, data = self.c.post("/api/inbounds/set", {"ids": [2], "factor": "2.5"})
         self.assertEqual(data["ok"], 1)
@@ -606,6 +698,91 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(dry.ok, dry.err or dry.out)
         self.assertTrue(self.mgr.cli("doctor", timeout=30).ok)
 
+    def test_master_global_client_rule_factors_local_and_remote_deltas(self):
+        # Master aggregates local traffic and remote node deltas into client_traffics.
+        conn = sqlite3.connect(DB)
+        conn.execute("ALTER TABLE inbounds ADD COLUMN node_id INTEGER DEFAULT 0")
+        conn.execute("CREATE TABLE nodes(id INTEGER PRIMARY KEY, name TEXT, enable INTEGER DEFAULT 1)")
+        conn.execute("CREATE TABLE node_client_traffics(id INTEGER PRIMARY KEY AUTOINCREMENT,node_id INTEGER,email TEXT,up INTEGER,down INTEGER,UNIQUE(node_id,email))")
+        conn.execute("INSERT INTO nodes(id,name,enable) VALUES(20,'node-20',1)")
+        conn.execute("UPDATE inbounds SET node_id=20 WHERE id=2")
+        conn.execute("INSERT INTO node_client_traffics(node_id,email,up,down) VALUES(20,'user4',1000,1500)")
+        # user4 is attached to one local and one remote inbound.
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(4,1,'',0)")
+        conn.commit(); conn.close()
+        self.assertEqual(self.mgr.node_info()["role"], "master")
+        self.mgr.set_global_client("user4", "2")
+
+        conn = sqlite3.connect(DB)
+        # Remote delta is 100/50; local delta is 30/20. The Master aggregate
+        # therefore rises by 130/70 while the node table reports only 100/50.
+        conn.execute("UPDATE node_client_traffics SET up=up+100,down=down+50 WHERE node_id=20 AND email='user4'")
+        conn.execute("UPDATE client_traffics SET up=up+130,down=down+70 WHERE email='user4'")
+        conn.commit(); conn.close()
+        tick = self.mgr.cli("tick", timeout=60)
+        self.assertTrue(tick.ok, tick.err or tick.out)
+        conn = sqlite3.connect(DB)
+        counters = conn.execute("SELECT up,down FROM client_traffics WHERE email='user4'").fetchone()
+        applied = conn.execute("SELECT message FROM xui_factor_events WHERE event_type='traffic_applied'").fetchall()
+        conn.close()
+        self.assertEqual(counters, (1260, 2140))
+        self.assertTrue(any("extra_up=130" in row[0] and "extra_down=70" in row[0] for row in applied), applied)
+
+    def test_cli_global_client_factor_commands(self):
+        from xfpanel import cli
+        self.mgr.set_inbound(1, "1.5")
+        self.assertEqual(cli.run(["set-global-client", "user1", "2"]), 0)
+        decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+        self.assertTrue(decision.ok, decision.err)
+        self.assertIn("effective factor: 2", decision.out)
+        self.assertEqual(cli.run(["remove-global-client", "user1"]), 0)
+        decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+        self.assertTrue(decision.ok, decision.err)
+        self.assertIn("effective factor: 1.5", decision.out)
+
+    def test_global_client_conversion_rolls_back_if_global_enable_fails(self):
+        self.mgr.set_client("user2", 1, "3")
+        original = self.mgr.cli
+
+        def fail_global_enable(*args, **kwargs):
+            if args and args[0] == "enable" and "--email" in args and "--inbound-id" not in args and args[-1] == "2":
+                return core.Result(1, "", "forced global enable failure")
+            return original(*args, **kwargs)
+
+        self.mgr.cli = fail_global_enable
+        try:
+            with self.assertRaises(core.FactorError):
+                self.mgr.set_global_client("user2", "2")
+        finally:
+            self.mgr.cli = original
+        state = self.mgr.reader.client_state("user2", 1)
+        self.assertTrue(state["own_rule"], "the previous inbound rule must be restored")
+        self.assertFalse(state["global_rule"])
+        decision = self.mgr.cli("explain", "--email", "user2", "--inbound-id", "1")
+        self.assertIn("effective factor: 3", decision.out)
+
+    def test_master_global_client_rule_covers_local_and_remote_nodes(self):
+        conn = sqlite3.connect(DB)
+        conn.execute("ALTER TABLE inbounds ADD COLUMN node_id INTEGER DEFAULT 0")
+        conn.execute("CREATE TABLE nodes(id INTEGER PRIMARY KEY, name TEXT, enable INTEGER DEFAULT 1)")
+        conn.execute("INSERT INTO nodes(id,name,enable) VALUES(20,'node-20',1)")
+        conn.execute("UPDATE inbounds SET node_id=20 WHERE id=2")
+        # Client 4 exists on local inbounds 1/3 and remote Node inbound 2.
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(4,1,'',0)")
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(4,3,'',0)")
+        conn.commit(); conn.close()
+
+        self.assertEqual(self.mgr.node_info()["role"], "master")
+        result = self.mgr.set_global_client("user4", "2")
+        self.assertEqual(result["mode"], "global_rule")
+        for iid in (1, 2, 3):
+            decision = self.mgr.cli("explain", "--email", "user4", "--inbound-id", str(iid))
+            self.assertTrue(decision.ok, decision.err)
+            self.assertIn("2", decision.out, "Inbound {}: {}".format(iid, decision.out))
+        _, clients = self.c.get("/api/clients?q=user4&size=50")
+        user = next(x for x in clients["items"] if x["email"] == "user4")
+        self.assertEqual((user["source"], user["factor"], user["global_client"]), ("global_client", "2", True))
+
     def test_node_factoring_switch(self):
         status, info = self.c.get("/api/node")
         self.assertEqual(status, 200)
@@ -879,7 +1056,7 @@ class BackupTest(PanelTest):
 
 
 class OverlapTest(PanelTest):
-    """A client attached to two inbounds must not get two scopes (the engine skips it forever and floods the audit log)."""
+    """Shared clients on one host can only use inbounds with the same effective factor."""
 
     def share_clients(self):
         db = sqlite3.connect(DB)
@@ -887,23 +1064,14 @@ class OverlapTest(PanelTest):
         db.commit()
         db.close()
 
-    def test_second_scope_over_shared_clients_is_refused(self):
+    def test_second_scope_with_different_factor_is_refused(self):
         self.share_clients()
         self.assertEqual(self.c.post("/api/inbounds/set", {"ids": [1], "factor": "1.1"})[1]["ok"], 1)
-        status, data = self.c.post("/api/inbounds/set", {"ids": [2], "factor": "1.1"})
+        status, data = self.c.post("/api/inbounds/set", {"ids": [2], "factor": "1.2"})
         self.assertEqual((status, data["ok"], len(data["failed"])), (200, 0, 1))
-        self.assertIn("مشترک", data["failed"][0]["error"])
-        _, en = self.c.call("POST", "/api/inbounds/set", {"ids": [2], "factor": "1.1"}, headers={"X-Lang": "en"})[:2]
-        self.assertIn("shares clients with the factor of inbound 1", en["failed"][0]["error"])
-        _, ov = self.c.get("/api/overview")
-        self.assertEqual(ov["inbound_scopes_active"], 1)
-        # no flood: the engine never saw a second scope
-        db = sqlite3.connect(DB)
-        skipped = db.execute("select count(*) from xui_factor_events where event_type='scope_auto_enroll_skipped'").fetchone()[0]
-        db.close()
-        self.assertEqual(skipped, 0)
-        # editing the existing scope is still fine
-        self.assertEqual(self.c.post("/api/inbounds/set", {"ids": [1], "factor": "1.3"})[1]["ok"], 1)
+        self.assertIn("ضریب ۱ پیش‌فرض", data["failed"][0]["error"])
+        _, en = self.c.call("POST", "/api/inbounds/set", {"ids": [2], "factor": "1.2"}, headers={"X-Lang": "en"})[:2]
+        self.assertIn("different effective factors", en["failed"][0]["error"])
 
     def test_unrelated_inbounds_are_allowed_and_nothing_flagged(self):
         self.assertEqual(self.c.post("/api/inbounds/set", {"ids": [1, 2], "factor": "1.5"})[1]["ok"], 2)
