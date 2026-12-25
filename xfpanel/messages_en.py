@@ -89,4 +89,6 @@ EN = {
     "فاصله بررسی نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید.": "Invalid polling interval; choose one of the allowed values.",
     "مدت نگهداری رویداد نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید.": "Invalid audit retention; choose one of the allowed values.",
     "اعمال تنظیمات ناموفق بود؛ تنظیمات قبلی بازیابی شد: {}": "Could not apply settings; the previous configuration was restored: {}",
+    "سیاست تداخل چند اینباند نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید.": "Invalid multi-inbound policy; choose one of the allowed values.",
+    "اعمال سیاست ناموفق بود؛ تنظیمات قبلی بازیابی شد: {}": "Could not apply the policy; the previous configuration was restored: {}",
 }

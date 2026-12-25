@@ -3,7 +3,7 @@
 # If an ARM64 asset exists in vendor/, it is verified and included too.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="${1:-$ROOT/dist/xpf-v1.6.0-full-source.zip}"
+OUT="${1:-$ROOT/dist/xpf-v1.6.1-full-source.zip}"
 command -v sha256sum >/dev/null 2>&1 || { echo "sha256sum is required" >&2; exit 1; }
 command -v tar >/dev/null 2>&1 || { echo "tar is required" >&2; exit 1; }
 command -v zip >/dev/null 2>&1 || { echo "zip is required" >&2; exit 1; }

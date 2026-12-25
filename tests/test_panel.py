@@ -279,6 +279,46 @@ class PanelTest(unittest.TestCase):
         self.assertIn("inbound 1 (factor 1.5), inbound 2 (factor 1)", decision.out)
         self.assertIn("skipped under multi_inbound_policy=skip", decision.out)
 
+    def test_engine_honors_min_and_max_when_all_overlapping_inbounds_have_rules(self):
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(1,2,'',0)")
+        conn.commit(); conn.close()
+        # Use the engine CLI directly: the panel intentionally refuses conflicting scopes.
+        self.mgr.cli_strict("enable", "--email", "user1", "--inbound-id", "1", "--factor", "1.5")
+        self.mgr.cli_strict("enable", "--email", "user1", "--inbound-id", "2", "--factor", "2")
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        try:
+            for policy, expected in (("min", "1.5"), ("max", "2")):
+                self.mgr._write_config(FACTOR_CFG, dict(original, multi_inbound_policy=policy))
+                decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+                self.assertTrue(decision.ok, decision.err)
+                self.assertIn("effective factor: " + expected, decision.out)
+                self.assertNotIn("skipped under multi_inbound_policy", decision.out)
+                self.assertIn("using factor " + expected + " under multi_inbound_policy=" + policy, decision.out)
+        finally:
+            self.mgr._write_config(FACTOR_CFG, original)
+            self.mgr.reader.invalidate()
+
+    def test_engine_070_min_policy_still_skips_when_overlapping_inbound_has_no_rule(self):
+        # 0.7.0 documents an unscoped inbound as factor 1 for min/max, but the
+        # bundled binary currently still skips this min case. Keep this regression
+        # test so the UI does not overstate what min can do on this engine build.
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(1,2,'',0)")
+        conn.commit(); conn.close()
+        self.mgr.cli_strict("enable", "--email", "user1", "--inbound-id", "1", "--factor", "1.5")
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        try:
+            self.mgr._write_config(FACTOR_CFG, dict(original, multi_inbound_policy="min"))
+            decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+            self.assertTrue(decision.ok, decision.err)
+            self.assertIn("skipped under multi_inbound_policy=min", decision.out)
+        finally:
+            self.mgr._write_config(FACTOR_CFG, original)
+            self.mgr.reader.invalidate()
+
     def test_global_client_factor_resolves_same_host_multi_inbound_conflict(self):
         # Reproduce the user's case: same e-mail on two inbounds of one host,
         # with different inbound factors. Ordinary Xray counters must skip it;
@@ -583,6 +623,81 @@ class PanelTest(unittest.TestCase):
             db.close()
         finally:
             self.mgr._write_config(FACTOR_CFG, original)
+            self.mgr.reader.invalidate()
+
+    def test_multi_inbound_policy_status_defaults_to_skip(self):
+        status, body = self.c.get("/api/factor/policy")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["policy"], "skip")
+        self.assertTrue(body["valid"])
+        self.assertEqual(body["allowed"], ["skip", "min", "max"])
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            self.assertNotIn("multi_inbound_policy", json.load(fh))
+
+    def test_multi_inbound_policy_updates_config_preserves_other_settings_and_restarts(self):
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        original_status = self.mgr.service_status
+        original_systemctl = self.mgr._systemctl
+        restarts = []
+        self.mgr.service_status = lambda: {"active": "active", "enabled": "enabled", "installed": True}
+        self.mgr._systemctl = lambda *args, **kwargs: (restarts.append(args) or core.Result(0, "", ""))
+        try:
+            status, body = self.c.post("/api/factor/policy", {"policy": "max"})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(body["policy"], "max")
+            self.assertTrue(body["valid"])
+            self.assertTrue(body["changed"])
+            self.assertTrue(body["restarted"])
+            with open(FACTOR_CFG, encoding="utf-8") as fh:
+                updated = json.load(fh)
+            self.assertEqual(updated["multi_inbound_policy"], "max")
+            self.assertEqual(updated["database_path"], DB)
+            self.assertEqual(updated["database_backend"], "sqlite")
+            self.assertEqual(updated["poll_interval"], "5s")
+            self.assertEqual(restarts, [("restart", settings.FACTOR_SERVICE)])
+
+            # Re-saving the selected policy is idempotent and does not restart.
+            status, body = self.c.post("/api/factor/policy", {"policy": "max"})
+            self.assertEqual(status, 200, body)
+            self.assertFalse(body["changed"])
+            self.assertFalse(body["restarted"])
+            self.assertEqual(len(restarts), 1)
+        finally:
+            self.mgr._write_config(FACTOR_CFG, original)
+            self.mgr.reader.invalidate()
+            self.mgr.service_status = original_status
+            self.mgr._systemctl = original_systemctl
+
+    def test_multi_inbound_policy_rejects_invalid_values_without_writing(self):
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        for value in ("average", "MAXIMUM", 1, None, ""):
+            status, body = self.c.post("/api/factor/policy", {"policy": value})
+            self.assertEqual(status, 400, (value, body))
+            with open(FACTOR_CFG, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), original)
+
+    def test_multi_inbound_policy_rolls_back_when_restart_fails(self):
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        original_status = self.mgr.service_status
+        original_systemctl = self.mgr._systemctl
+        attempts = []
+        self.mgr.service_status = lambda: {"active": "active", "enabled": "enabled", "installed": True}
+        def fail_restart(*args, **kwargs):
+            attempts.append(args)
+            return core.Result(1, "", "simulated restart failure")
+        self.mgr._systemctl = fail_restart
+        try:
+            status, body = self.c.post("/api/factor/policy", {"policy": "min"})
+            self.assertEqual(status, 500, body)
+            with open(FACTOR_CFG, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), original)
+            self.assertEqual(len(attempts), 2)  # failed change + rollback restart
+        finally:
+            self.mgr.service_status = original_status
+            self.mgr._systemctl = original_systemctl
             self.mgr.reader.invalidate()
 
     def test_factor_storage_settings_reject_invalid_values_without_writing(self):

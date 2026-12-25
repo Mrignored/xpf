@@ -1,201 +1,143 @@
-# انتشار XPF 1.6.0 و ارتقای امن Master/Node
+# انتشار و ارتقای XPF 1.6.1
 
-این راهنما برای انتشار نسخه‌ی `1.6.0` در مخزن عمومی `Mrignored/xpf` و سپس ارتقای نصب موجود نوشته شده است. در این نسخه، ضریب اختصاصی کلاینت بر اساس Email در تمام Inboundهای Master و Nodeهای مدیریت‌شده سراسری است.
+این نسخه گزینه‌ی `multi_inbound_policy` موتور رسمی XuiFactor 0.7.0 را به رابط وب اضافه می‌کند. موتور Go و Xray تغییر نکرده‌اند.
 
-## تغییر رفتار در 1.6.0
+## تغییرات 1.6.1
 
-اولویت ضریب برای هر کلاینت:
+در صفحه‌ی «نگهداری و حذف»، کارت «سیاست تداخل چند اینباند» اضافه شده است. مقدار فعلی از `/etc/xui-factor/config.json` خوانده می‌شود و سه گزینه دارد:
 
-1. اگر برای Email کلاینت ضریب سراسری وجود داشته باشد، همان ضریب در تمام Inboundها و Nodeهای متصل به Master اعمال می‌شود؛ ضریب Inbound نادیده گرفته می‌شود.
-2. اگر ضریب سراسری وجود نداشته باشد، ضریب Inbound مربوط به مصرف اعمال می‌شود.
-3. اگر ضریب Inbound هم وجود نداشته باشد، ضریب مؤثر `1` است.
+| گزینه | رفتار موتور برای یک کلاینت با ضرایب مؤثر متفاوت روی یک میزبان فیزیکی |
+|---|---|
+| `skip` | مصرف آن کلاینت روی همان میزبان را رد می‌کند؛ مقدار پیش‌فرض و محافظه‌کارانه |
+| `min` | کمترین ضریب مؤثر را روی کل مصرف تجمیعی آن کلاینت در همان میزبان اعمال می‌کند |
+| `max` | بیشترین ضریب مؤثر را روی کل مصرف تجمیعی آن کلاینت در همان میزبان اعمال می‌کند |
 
-با ثبت ضریب سراسری از پنل، Ruleهای قدیمیِ اختصاصی آن Email در سطح Inbound و Overrideهای همان Email حذف/غیرفعال می‌شوند تا نتوانند اولویت بالاتری از قانون سراسری بگیرند. Scopeهای Inbound حذف نمی‌شوند. با `remove-global-client` ضریب سراسری برداشته می‌شود و کلاینت دوباره از ضریب Inbound یا مقدار پیش‌فرض `1` استفاده می‌کند.
+طبق مستندات موتور، Inbound بدون ضریب در انتخاب min/max معادل ضریب `1` است. **min و max مصرف را per-inbound تفکیک نمی‌کنند**؛ آن‌ها یک ضریب را روی کل مصرف تجمیعی یک کلاینت در همان میزبان انتخاب می‌کنند. برای مثال، `max` باعث می‌شود اگر کلاینت روی Inboundهای 32 با ضریب 1.5 و 8 بدون ضریب (1) باشد، کل مصرف تجمیعی همان کلاینت روی آن میزبان با 1.5 محاسبه شود، نه فقط بایت‌های Inbound 32. تست باینری رسمی 0.7.0 نشان داده که `min` در حالتی که یکی از Inboundهای مشترک فاقد Rule ضریب صریح است، همچنان ممکن است `skip` کند؛ UI این محدودیت را نمایش می‌دهد.
 
-**محدودیت مهم Xray:** شمارنده‌ی عادی Xray بر اساس Email تجمیع می‌شود. اگر یک کلاینت روی دو Inbound یک میزبان فیزیکی مشترک باشد و ضرایب مؤثر متفاوتی داشته باشند (مثلاً یکی Scope با ضریب `1.5` و دیگری بدون Scope با ضریب پیش‌فرض `1`)، شمارنده‌ی معمولی نمی‌تواند بایت‌ها را تفکیک کند و موتور با `multi_inbound_policy=skip` از حدس‌زدن خودداری می‌کند. اگر برای همه Inboundهای مشترک Scope فعال با ضریب یکسان و صریح تعریف شود، موتور 0.7.0 آن را می‌پذیرد؛ پنل نیز Scope جدید با ضریب متفاوت از Scope فعالِ هم‌پوشان را رد می‌کند. Xray gRPC Shim می‌تواند برای ترافیک Xray محلیِ پروتکل‌های پشتیبانی‌شده این تفکیک را انجام دهد؛ برای چند Inbound روی یک Node راهکار عمومی معادل از Master وجود ندارد. Inboundهای روی Nodeهای فیزیکی متفاوت با شمارنده‌های `node_client_traffics` مستقل‌اند.
+API جدید:
 
----
+- `GET /api/factor/policy`: خواندن مقدار فعلی
+- `POST /api/factor/policy` با بدنه‌ی `{"policy":"skip|min|max"}`: ذخیره مقدار مجاز
 
-## بخش A — آماده‌سازی سورس و انتشار در GitHub از Windows
+ذخیره اتمیک است و سایر فیلدهای config، مالکیت و مجوزهای فایل حفظ می‌شوند. اگر `xui-factor.service` فعال باشد فقط همان سرویس Restart می‌شود. در صورت شکست Restart، فایل تنظیمات قبلی بازیابی و Restart بازگشتی انجام می‌شود. Xray، سرویس `x-ui`، دیتابیس 3x-ui، Ruleها و شمارنده‌های ترافیک تغییر نمی‌کنند.
 
-### 1) فایل‌ها و مسیرها
+## A. انتشار در GitHub از Windows PowerShell
 
-ZIP کامل و فایل `.sha256` همراه آن را در Downloads قرار دهید. مسیر Clone مخزن را در خط اول تنظیم کنید:
+فایل ZIP و SHA-256 را در Downloads قرار بده. مسیرها را در صورت نیاز با مسیر Clone خودت تطبیق بده:
 
 ```powershell
-$Repo = "$HOME\Desktop\xpf"   # این مسیر را با مسیر واقعی Clone خودت عوض کن
-$Zip = "$HOME\Downloads\xpf-v1.6.0-full-source.zip"
+$Repo = "$HOME\Desktop\xpf"
+$Zip = "$HOME\Downloads\xpf-v1.6.1-full-source.zip"
 $HashFile = "$Zip.sha256"
-$Unpack = "$HOME\Downloads\xpf-v1.6.0-unpacked"
-$Source = "$Unpack\xpf-v1.6.0"
+$Unpack = "$HOME\Downloads\xpf-v1.6.1-unpacked"
+$Source = "$Unpack\xpf-v1.6.1"
 
 if (!(Test-Path "$Repo\.git")) { throw "Git clone not found: $Repo" }
 if (!(Test-Path $Zip)) { throw "ZIP not found: $Zip" }
 if (!(Test-Path $HashFile)) { throw "SHA256 file not found: $HashFile" }
-```
-
-### 2) بررسی Hash آرشیو و استخراج
-
-```powershell
-$ExpectedHash = (Get-Content $HashFile -Raw).Trim().Split()[0].ToLower()
-$ActualHash = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
-if ($ActualHash -ne $ExpectedHash) { throw "ZIP SHA256 mismatch" }
+$Expected = (Get-Content $HashFile -Raw).Trim().Split()[0].ToLowerInvariant()
+$Actual = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($Actual -ne $Expected) { throw "ZIP SHA256 mismatch - STOP" }
 
 Remove-Item $Unpack -Recurse -Force -ErrorAction SilentlyContinue
 Expand-Archive -Path $Zip -DestinationPath $Unpack -Force
 
 $Required = @(
-  "install.sh",
   "xfpanel\__init__.py",
   "xfpanel\core.py",
+  "xfpanel\server.py",
+  "xfpanel\web\app.js",
   "tests\test_panel.py",
+  "tests\ui_smoke.js",
   "vendor\xui-factor_v0.7.0_linux_amd64.tar.gz",
   ".github\workflows\release.yml"
 )
 foreach ($File in $Required) {
   if (!(Test-Path (Join-Path $Source $File))) { throw "Missing file: $File" }
 }
-Select-String -Path (Join-Path $Source "xfpanel\__init__.py") -Pattern '__version__'
+Select-String -Path "$Source\xfpanel\__init__.py" -Pattern '__version__'
 ```
 
-نسخه باید `1.6.0` باشد. Hash باینری رسمی AMD64 که داخل بسته است باید این مقدار باشد:
+نسخه باید `1.6.1` باشد. Hash موتور AMD64 باید برابر مقدار پین‌شده در `tools/build-full-bundle.sh` باشد:
 
-```text
-c1b4a79e79790e475bffac9c289f596ac45620d3d1578b115a104561a2b0eab3
+```powershell
+(Get-FileHash "$Source\vendor\xui-factor_v0.7.0_linux_amd64.tar.gz" -Algorithm SHA256).Hash.ToLower()
 ```
 
-### 3) بررسی وضعیت Clone و ساخت شاخه‌ی بازگشت
+قبل از جایگزینی سورس، Clone باید تمیز باشد:
 
 ```powershell
 Set-Location $Repo
 git status --short
 ```
 
-قبل از ادامه، خروجی باید خالی باشد. اگر فایل تغییرکرده یا Untracked وجود دارد، اول آن‌ها را Commit یا جداگانه ذخیره کن. سپس:
+اگر خروجی خالی نیست، متوقف شو و تغییرات محلی را جداگانه ذخیره یا Commit کن. سپس:
 
 ```powershell
 git fetch origin
 git switch main
 git pull --ff-only origin main
-if (!(git branch --list "backup/pre-v1.6.0")) {
-  git branch backup/pre-v1.6.0
-}
-```
+$BackupBranch = "backup/pre-v1.6.1-$(Get-Date -Format yyyyMMdd-HHmmss)"
+git branch $BackupBranch
 
-این شاخه نسخه‌ی فعلی Clone را نگه می‌دارد. خود Git history نیز در Push حفظ خواهد شد.
-
-### 4) جایگزینی سورس
-
-```powershell
 robocopy $Source $Repo /MIR /XD "$Repo\.git" /XF *.pyc
-if ($LASTEXITCODE -ge 8) { throw "Robocopy failed with exit code $LASTEXITCODE" }
-Set-Location $Repo
+if ($LASTEXITCODE -ge 8) { throw "Robocopy failed: $LASTEXITCODE" }
 
+Set-Location $Repo
 Select-String -Path .\xfpanel\__init__.py -Pattern '__version__'
-(Get-FileHash .\vendor\xui-factor_v0.7.0_linux_amd64.tar.gz -Algorithm SHA256).Hash.ToLower()
 git diff --check
 git status --short
 git diff --stat
 ```
 
-`robocopy /MIR` فایل‌های قدیمی خارج از `.git` را هم حذف می‌کند تا Clone دقیقاً با ZIP نسخه‌ی جدید منطبق شود؛ به همین دلیل بررسی Clean بودن Clone و ساخت شاخه‌ی پشتیبان در مرحله‌ی قبل الزامی است.
+`robocopy /MIR` فایل‌های قدیمی داخل Clone را هم حذف می‌کند؛ فقط روی Clone اختصاصی پروژه اجرا کن، نه پوشه‌ای که فایل شخصی دارد.
 
-### 5) Commit و Push
+اگر بررسی‌ها درست بود:
 
 ```powershell
 git add -A
+git diff --cached --check
 git diff --cached --stat
-git commit -m "v1.6.0: global per-client traffic factors"
+git commit -m "v1.6.1: expose multi-inbound conflict policy"
 git push origin main
 ```
 
-### 6) GitHub Actions و Release
+GitHub Actions تست‌ها را اجرا می‌کند و فقط در صورت موفقیت، Release `v1.6.1` را می‌سازد. Tag را دستی ایجاد نکن.
 
-Workflow موجود در `.github/workflows/release.yml` پس از Push به `main`، باینری رسمی XuiFactor `0.7.0` را دریافت و SHA-256 آن را بررسی می‌کند؛ سپس تست‌های Python integration، بررسی ترجمه‌ها و UI smoke را اجرا می‌کند. فقط اگر Job موفق شود، نسخه را از `xfpanel/__init__.py` می‌خواند و Release جدید `v1.6.0` را به‌صورت خودکار می‌سازد. **Tag را دستی نساز.**
+- Actions: https://github.com/Mrignored/xpf/actions
+- Releases: https://github.com/Mrignored/xpf/releases
 
-- [GitHub Actions](https://github.com/Mrignored/xpf/actions)
-- [GitHub Releases](https://github.com/Mrignored/xpf/releases)
+## B. ارتقای نصب موجود روی Master
 
-اگر تستی قرمز شد، قبل از هر ارتقای سرور علت آن را در Actions بررسی کن. در صورت شکست Job، Release ساخته نمی‌شود.
-
----
-
-## بخش B — ارتقای امن روی Master
-
-### 1) پیش‌نیاز و بکاپ
-
-این ارتقا را روی Master انجام بده؛ در ساختار Master/Node موتور XuiFactor فقط روی Master اجرا می‌شود. پیش از هر کاری:
+پس از اینکه Release `v1.6.1` ساخته شد، روی Master ابتدا بکاپ بگیر:
 
 ```bash
 sudo xfp backup --full
 sudo xfp backup
 sudo xfp doctor
-sudo xfp node-factor status
 ```
 
-مسیر هر دو بکاپ را نگه دار و وجود فایل‌های غیرخالی را بررسی کن. بکاپ کامل دیتابیس 3x-ui مهم است، چون تغییر ضریب مصرف را به شمارنده‌ی اصلی `client_traffics` اضافه می‌کند و حذف Ruleها آن بایت‌های قبلاً اعمال‌شده را برنمی‌گرداند.
+سپس از داشبورد XPF بخش «بررسی بروزرسانی» نسخه `v1.6.1` را نصب کن. نیازی به `clear-all`، `purge` یا نصب مجدد موتور نیست.
 
-### 2) ارتقای پنل
+بعد از آپدیت، به صفحه‌ی «نگهداری و حذف» برو. در کارت «سیاست تداخل چند اینباند» مقدار فعلی را می‌بینی. گزینه‌ی موردنظر را انتخاب و «ذخیره سیاست تداخل» را بزن. برای `min` و `max` پنل قبل از ذخیره هشدار می‌دهد. اگر سرویس فاکتور فعال باشد فقط `xui-factor.service` Restart می‌شود.
 
-بعد از آنکه Release `v1.6.0` ساخته شد:
-
-1. در داشبورد XPF گزینه‌ی «بررسی بروزرسانی» را بزن.
-2. مطمئن شو نسخه‌ی پیشنهادی `v1.6.0` است.
-3. «بروزرسانی به این نسخه» را اجرا کن.
-4. بعد از بالا آمدن پنل، نسخه و سلامت را بررسی کن:
+پس از ذخیره می‌توانی روی Master مقدار را با این دستور فقط بخوانی:
 
 ```bash
-sudo xfp doctor
-sudo xfp node-factor status
+sudo python3 - <<'PY'
+import json
+p = "/etc/xui-factor/config.json"
+with open(p, encoding="utf-8") as f:
+    c = json.load(f)
+print("multi_inbound_policy =", c.get("multi_inbound_policy", "skip"))
+PY
 sudo systemctl status xui-factor --no-pager
-sudo xui-factor --config /etc/xui-factor/config.json report
 ```
 
-اگر مخزن آپدیت روی پنل مشخص نشده است:
+برای بازگشت به رفتار امن قبلی، در همان کارت `Skip` را انتخاب و ذخیره کن.
 
-```bash
-sudo xfp set-repo Mrignored/xpf
-```
+## تست‌ها و محدوده
 
-**برای این ارتقا `xfp clear-all` یا `xfp purge` اجرا نکن.** آپدیت 1.6.0 نباید Ruleها، Overrideهای جاری، شمارنده‌ها یا دیتابیس 3x-ui را پاک کند. موتور رسمی `0.7.0` نیز لازم نیست دوباره نصب شود.
+تست‌های API پوشش می‌دهند: مقدار پیش‌فرض `skip`، ثبت `min/max`، حفظ سایر فیلدهای config، عدم Restart در صورت نبود تغییر، رد ورودی نامعتبر و Rollback در شکست Restart. تست موتور واقعی XuiFactor 0.7.0 تأیید می‌کند که `min` و `max` طبق تعریف مستندات انتخاب می‌شوند؛ UI smoke نیز وجود گزینه‌ها و هشدار را بررسی می‌کند.
 
-### 3) تنظیم ضریب سراسری یک کلاینت
-
-از پنل، صفحه‌ی «ضریب کلاینت‌ها»، قسمت «ضریب اختصاصی سراسری کلاینت» را باز کن. Email و ضریب را وارد کن. این مقدار برای تمام Inboundها و Nodeهای متصل به Master اعمال می‌شود و ضریب Inbound را جایگزین می‌کند.
-
-معادل CLI:
-
-```bash
-sudo xfp set-global-client 'client_x@example.com' 2
-```
-
-برای حذف ضریب سراسری و بازگشت به ضریب Inbound:
-
-```bash
-sudo xfp remove-global-client 'client_x@example.com'
-```
-
-برای بررسی Rule و ضریب مؤثر موتور:
-
-```bash
-sudo xui-factor --config /etc/xui-factor/config.json explain --email 'client_x@example.com' --inbound-id 32
-sudo xui-factor --config /etc/xui-factor/config.json report
-```
-
-`explain` را برای یک Inbound محلی و در صورت نیاز برای یک Inbound روی Node اجرا کن؛ در هر دو باید ضریب سراسری Email دیده شود. برای تست مصرف واقعی، پیش و پس از مصرف جدید، شمارنده‌های کلاینت و گزارش Factor را مقایسه کن.
-
-### 4) رفتار کلاینت‌هایی که قبلاً ضریب اختصاصی داشتند
-
-ارتقای پنل به‌تنهایی Ruleهای قبلی را خودکار به حالت سراسری تبدیل نمی‌کند. برای هر کلاینتی که باید ضریب سراسری داشته باشد، همان Email را در فرم جدید وارد کن یا دستور `set-global-client` را اجرا کن. پنل در همان عملیات Ruleهای Inbound-محور و Overrideهای قدیمی همان Email را پاک می‌کند و Scopeهای Inbound را نگه می‌دارد.
-
-اگر قبلاً فقط ضریب Inbound تعریف کرده‌ای و کلاینت ضریب اختصاصی ندارد، لازم نیست کاری انجام بدهی؛ همان ضریب Inbound ادامه پیدا می‌کند و در نبود آن ضریب `1` است.
-
----
-
-## مرزهای فنی که باید قبل از تعریف ضرایب بدانی
-
-- یک Email با ضریب سراسری واحد می‌تواند روی Inboundهای محلی Master و Nodeهای فیزیکی متفاوت باشد؛ موتور برای Nodeهای متصل، آمار `node_client_traffics` را جداگانه می‌خواند.
-- دو Inbound روی همان میزبان با ضریب‌های مؤثر متفاوت برای یک Email، با شمارنده‌ی عادی Xray قابل تفکیک نیستند؛ برای نمونه یک Inbound با Scope ضریب ۱٫۵ و Inbound دیگر بدون Scope با ضریب پیش‌فرض ۱ باعث `multi_inbound_policy=skip` می‌شود. اگر همه Inboundهای مشترک Scope فعال با ضریب یکسان و صریح داشته باشند، موتور این حالت را می‌پذیرد؛ پنل نیز ثبت Scope جدید با ضریب متفاوت از Scope فعال هم‌پوشان را رد می‌کند.
-- برای Inboundهای محلی Master، Xray gRPC Shim فقط برای پروتکل‌های پشتیبانی‌شده می‌تواند تفکیک انجام دهد. در یک Node راه‌دور که چند Inbound دارد، آمار Node در Master به‌صورت Inbound تفکیک نشده است؛ پس برای همان کلاینت، ضریب‌های متضاد روی Inboundهای همان Node قابل محاسبه‌ی دقیق نیستند.
-- Exclude صریح موتور همچنان از ضریب سراسری هم اولویت بالاتری دارد؛ این رفتار محافظتی موتور است.
-- موتور رسمی XuiFactor در این انتشار تغییر نمی‌کند؛ تغییرات 1.6.0 در کنترل‌پلین XPF است و با باینری واقعی `0.7.0` تست می‌شود.
+این قابلیت فقط انتخاب سیاست موجود موتور را از وب قابل تنظیم می‌کند؛ محدودیت فنی شمارنده‌های معمول Xray را برطرف نمی‌کند و `min/max` معادل محاسبه مستقل مصرف هر Inbound نیست.

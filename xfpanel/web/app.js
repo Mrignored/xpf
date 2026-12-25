@@ -716,6 +716,51 @@
       h('div', { class: 'row' }, storageField(t('فاصله بررسی ترافیک'), pollSelect), storageField(t('مدت نگهداری رویدادها'), retentionSelect)),
       h('p', { class: 'muted' }, t('پاکسازی خودکار باید روشن بماند. ذخیره تنظیمات در صورت فعال بودن سرویس، آن را یک‌بار Restart می‌کند؛ ضریب‌ها و شمارنده‌ها تغییر نمی‌کنند.')),
       h('div', { class: 'row' }, [storageSave, storageRefresh]), storageSummary);
+    const policySelect = h('select', { class: 'ltr' },
+      [['skip', t('رد کردن تداخل (Skip)')], ['min', t('کمترین ضریب (Min)')], ['max', t('بیشترین ضریب (Max)')]]
+        .map(([v, label]) => h('option', { value: v }, label)));
+    const policyHint = h('p', { class: 'muted' });
+    const policyWarning = h('div', { class: 'note warn' },
+      h('div', {}, t('هشدار: min و max مصرف هر Inbound را جدا نمی‌کنند؛ یک ضریب را روی کل مصرف تجمیعی همان کلاینت در همان میزبان اعمال می‌کنند.')),
+      h('div', {}, t('نکته موتور 0.7.0: اگر یکی از Inboundهای مشترک هیچ ضریب صریحی نداشته باشد، گزینه Min ممکن است همچنان Skip کند؛ برای Min باید برای Inboundهای مشترک ضریب صریح تعریف شده باشد.')));
+    const policySave = h('button', { class: 'btn primary' }, t('ذخیره سیاست تداخل'));
+    const policyDescription = {
+      skip: t('اگر کلاینت روی چند Inbound یک میزبان با ضرایب مؤثر متفاوت باشد، مصرف آن میزبان رد می‌شود تا عدد اشتباه ثبت نشود.'),
+      min: t('کمترین ضریب مؤثر بین Inboundهای همان میزبان برای کل مصرف تجمیعی آن کلاینت انتخاب می‌شود. طبق مستندات، Inbound بدون ضریب معادل ۱ است؛ اما باینری 0.7.0 در این حالت ممکن است همچنان Skip کند.'),
+      max: t('بیشترین ضریب مؤثر بین Inboundهای همان میزبان برای کل مصرف تجمیعی آن کلاینت انتخاب می‌شود. Inbound بدون ضریب، ضریب ۱ دارد.')
+    };
+    const renderPolicyHint = () => {
+      policyHint.textContent = policyDescription[policySelect.value] || policyDescription.skip;
+      policyWarning.style.display = policySelect.value === 'skip' ? 'none' : 'block';
+    };
+    policySelect.addEventListener('change', renderPolicyHint);
+    const policyCard = h('div', { class: 'card' },
+      h('h2', {}, t('سیاست تداخل چند اینباند')),
+      h('p', {}, t('وقتی یک کلاینت روی چند Inbound در یک میزبان فیزیکی (سرور محلی یا یک Node) باشد و ضرایب مؤثر آن‌ها متفاوت باشد، موتور باید تصمیم بگیرد چگونه مصرف تجمیعی آن کلاینت را محاسبه کند.')),
+      h('div', { class: 'row' }, storageField(t('سیاست محاسبه'), policySelect), policySave),
+      policyHint, policyWarning,
+      h('p', { class: 'muted' }, t('ذخیره، فقط سرویس xui-factor را در صورت فعال بودن Restart می‌کند؛ Xray و 3x-ui Restart نمی‌شوند و Ruleها و شمارنده‌های ثبت‌شده پاک یا بازنشانی نمی‌شوند.')));
+    const refreshPolicy = async () => {
+      try {
+        const r = await api('GET', '/api/factor/policy');
+        if (r.valid) policySelect.value = r.policy;
+        else policyHint.textContent = t('مقدار فعلی در config.json نامعتبر است: ') + r.policy;
+        renderPolicyHint();
+      } catch (e) { policyHint.textContent = e.message || String(e); }
+    };
+    policySave.onclick = async () => {
+      const selected = policySelect.value;
+      if (selected !== 'skip' && !await confirmBox(t('هشدار: این گزینه مصرف هر Inbound را جداگانه محاسبه نمی‌کند؛ ضریب انتخاب‌شده روی کل مصرف تجمیعی کلاینت در همان میزبان اعمال می‌شود. سیاست ذخیره شود؟ سرویس xui-factor در صورت فعال بودن Restart می‌شود.'), { ok: t('ذخیره و Restart') })) return;
+      if (selected === 'skip' && !await confirmBox(t('سیاست Skip ذخیره شود؟ سرویس xui-factor در صورت فعال بودن Restart می‌شود؛ شمارنده‌ها و ضریب‌های ثبت‌شده تغییر نمی‌کنند.'), { ok: t('ذخیره و Restart') })) return;
+      try {
+        const r = await api('POST', '/api/factor/policy', { policy: selected });
+        toast(t('سیاست تداخل ذخیره شد.'), 'ok');
+        policySelect.value = r.policy;
+        renderPolicyHint();
+      } catch (e) { fail(e); await refreshPolicy(); }
+    };
+    renderPolicyHint();
+    refreshPolicy();
     const refreshStorage = async (withMetrics = false) => {
       try {
         const r = await api('GET', '/api/factor/storage' + (withMetrics ? '?metrics=1' : ''));
@@ -751,6 +796,7 @@
       h('div', { class: 'card' }, h('h2', {}, t('ضریب روی نودها')),
         h('p', {}, t('در ساختار Master/Node فاکتور را فقط روی Master نصب و اجرا کنید. این گزینه فقط برای سناریوی خاصی است که پنل فعلی خودش Node باشد؛ فعال‌سازی آن روی Master باعث دوبار محاسبه شدن ترافیک می‌شود.')),
         nodeStatus, h('div', { class: 'row' }, [nodeBtnOn, nodeBtnOff])),
+      policyCard,
       storageCard,
       card(t('پاکسازی همه ضریب‌ها'), t('همه ضریب‌های اینباند، کلاینت و سراسری حذف می‌شود. سرویس روشن می‌ماند و می‌توانید دوباره ضریب ثبت کنید.'), [
         h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox(t('همه ضریب‌ها پاک شود؟ این کار قابل بازگشت نیست.'), { danger: true, ok: t('پاکسازی') })) act(t('پاکسازی ضریب‌ها'), '/api/actions/clear-all')(); } }, t('پاکسازی کل ضریب‌ها'))]),

@@ -1389,6 +1389,71 @@ class Manager:
         info.update({"changed": changed, "restarted": restarted})
         return info
 
+    # -- multi-inbound conflict policy
+    MULTI_INBOUND_POLICIES = ("skip", "min", "max")
+
+    def multi_inbound_policy_status(self) -> Dict[str, Any]:
+        """Return the engine's configured policy, defaulting to XuiFactor's documented skip."""
+        cfg = _factor_config()
+        policy = str(cfg.get("multi_inbound_policy", "skip")).strip().lower()
+        return {
+            "policy": policy,
+            "valid": policy in self.MULTI_INBOUND_POLICIES,
+            "allowed": list(self.MULTI_INBOUND_POLICIES),
+            "default": "skip",
+        }
+
+    def set_multi_inbound_policy(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Safely update multi_inbound_policy and restart only the factor sidecar.
+
+        This setting changes the engine's conflict resolution for a client attached
+        to multiple inbounds with different effective factors on the same host. It
+        does not provide per-inbound byte attribution: min/max select one factor for
+        that client's aggregated traffic on the affected host.
+        """
+        policy = body.get("policy") if isinstance(body, dict) else None
+        if not isinstance(policy, str):
+            raise FactorError(tr("سیاست تداخل چند اینباند نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید."))
+        policy = policy.strip().lower()
+        if policy not in self.MULTI_INBOUND_POLICIES:
+            raise FactorError(tr("سیاست تداخل چند اینباند نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید."))
+
+        path = settings.FACTOR_CONFIG_PATH
+        with self._lock:
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    previous = json.load(fh)
+            except OSError:
+                raise FactorError(tr("فایل تنظیمات فاکتور پیدا نشد: {}", path), 500)
+            except ValueError:
+                raise FactorError(tr("فایل تنظیمات فاکتور خراب است: {}", path), 500)
+            if not isinstance(previous, dict):
+                raise FactorError(tr("فایل تنظیمات فاکتور خراب است: {}", path), 500)
+
+            old_policy = str(previous.get("multi_inbound_policy", "skip")).strip().lower()
+            changed = old_policy != policy
+            restarted = False
+            if changed:
+                updated = dict(previous)
+                updated["multi_inbound_policy"] = policy
+                self._write_config(path, updated)
+                if self.service_status().get("active") == "active":
+                    restart = self._systemctl("restart", settings.FACTOR_SERVICE)
+                    if not restart.ok:
+                        # Restore the entire previous config and attempt to resume it.
+                        self._write_config(path, previous)
+                        rollback = self._systemctl("restart", settings.FACTOR_SERVICE)
+                        detail = (restart.err or restart.out or "systemctl restart failed").strip()
+                        if not rollback.ok:
+                            detail += "; rollback restart also failed"
+                        raise FactorError(tr("اعمال سیاست ناموفق بود؛ تنظیمات قبلی بازیابی شد: {}", detail), 500)
+                    restarted = True
+            self.reader.invalidate()
+
+        result = self.multi_inbound_policy_status()
+        result.update({"changed": changed, "restarted": restarted})
+        return result
+
     # -- factor storage and audit retention
     STORAGE_POLL_INTERVALS = ("5s", "10s", "15s", "30s")
     STORAGE_AUDIT_RETENTIONS = ("6h", "12h", "24h", "3d", "7d", "30d")

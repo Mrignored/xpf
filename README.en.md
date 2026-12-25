@@ -1,3 +1,11 @@
+## v1.6.1 changes
+
+* Added a Maintenance-page control for XuiFactor `multi_inbound_policy`, with `skip`, `min`, and `max` choices, current-value loading, and explanatory help text.
+* Added authenticated `GET/POST /api/factor/policy`; only documented values are accepted. Config writes are atomic and preserve unrelated settings, file ownership, and permissions.
+* If `xui-factor.service` is active, changing the policy restarts only that service. On restart failure, the previous config is restored and a rollback restart is attempted. Xray, 3x-ui, databases, factor rules, and traffic counters are not modified.
+* The UI explicitly warns that `min` and `max` do not attribute bytes per inbound; they select one factor for a client’s aggregated usage on that physical host.
+* A test against the official 0.7.0 binary found a `min` edge case: if an overlapping inbound has no explicit factor rule, the engine still skips the client even with `min` configured. The UI warns about this. In the same case, `max` applies the highest explicit factor to the client’s aggregated usage.
+
 ## v1.6.0 changes
 
 * Client-specific factors can now be set globally by e-mail. A global client rule applies to every inbound on the Master and every managed Node connected to that Master.
