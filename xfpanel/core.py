@@ -197,44 +197,111 @@ def has_factor_tables(conn: sqlite3.Connection) -> bool:
 
 
 class Coverage:
-    """Which factor currently applies to each client (traffic id)."""
+    """Effective factor coverage, preserving independent host/node scopes.
+
+    XuiFactor 0.7.0 tracks the same 3x-ui client independently on distinct
+    Nodes. A single traffic_id can therefore have several active factor rows.
+    The old one-row map hid all but one of them in the panel.
+    """
 
     def __init__(self, conn: sqlite3.Connection) -> None:
-        self.cover: Dict[int, Dict[str, Any]] = {}
-        self.override: Dict[int, int] = {}
+        self.cover: Dict[int, Dict[str, Any]] = {}  # compatibility: primary factor
+        self.covers: Dict[int, List[Dict[str, Any]]] = {}
+        self.override: Dict[Tuple[int, int], int] = {}
+        self.override_any: Dict[int, int] = {}
         self.excluded: set = set()
-        for row in conn.execute(
-            """SELECT rc.traffic_id AS tid, r.id AS rule_id, r.state AS state, r.factor_ppm AS ppm,
-                      (s.rule_id IS NOT NULL) AS is_scope, s.inbound_id AS scope_inbound
+        names = table_names(conn)
+        has_node_id = False
+        if "inbounds" in names:
+            has_node_id = any(r[1] == "node_id" for r in conn.execute("PRAGMA table_info(inbounds)"))
+        node_expr = "COALESCE(i.node_id, 0)" if has_node_id else "0"
+        rows = conn.execute(
+            """SELECT rc.traffic_id AS tid, COALESCE(s.inbound_id, r.inbound_id, rc.inbound_id) AS applied_inbound,
+                      r.id AS rule_id, r.state AS state, r.factor_ppm AS ppm,
+                      (s.rule_id IS NOT NULL) AS is_scope, s.inbound_id AS scope_inbound,
+                      {node_expr} AS node_id
                  FROM xui_factor_rule_clients rc
                  JOIN xui_factor_rules r ON r.id = rc.rule_id
                  JOIN client_traffics ct ON ct.id = rc.traffic_id
                  LEFT JOIN xui_factor_scopes s ON s.rule_id = r.id
-                WHERE r.state IN ('active','paused') AND rc.missing_since IS NULL"""
-        ):
-            current = self.cover.get(row["tid"])
-            entry = {"rule_id": row["rule_id"], "state": row["state"], "ppm": row["ppm"], "scope": bool(row["is_scope"]),
-                     "scope_inbound": row["scope_inbound"]}
-            # A client's own rule outranks an inbound/global scope.
-            if current is None or (current["scope"] and not entry["scope"]):
-                self.cover[row["tid"]] = entry
-        for row in conn.execute("SELECT traffic_id, factor_ppm FROM xui_factor_overrides WHERE state = 'active'"):
-            self.override[row["traffic_id"]] = row["factor_ppm"]
-        for row in conn.execute("SELECT traffic_id FROM xui_factor_excludes WHERE state = 'active'"):
-            self.excluded.add(row["traffic_id"])
+                 LEFT JOIN inbounds i ON i.id = COALESCE(s.inbound_id, r.inbound_id, rc.inbound_id)
+                WHERE r.state IN ('active','paused') AND rc.missing_since IS NULL
+                ORDER BY rc.traffic_id, rc.inbound_id, r.id""".format(node_expr=node_expr)
+        )
+        for row in rows:
+            inbound = int(row["applied_inbound"] or 0)
+            item = {
+                "rule_id": row["rule_id"], "state": row["state"], "ppm": row["ppm"],
+                "scope": bool(row["is_scope"]), "scope_inbound": row["scope_inbound"],
+                "inbound_id": inbound, "node_id": int(row["node_id"] or 0),
+            }
+            entries = self.covers.setdefault(int(row["tid"]), [])
+            if not any(x["rule_id"] == item["rule_id"] and x["inbound_id"] == inbound for x in entries):
+                entries.append(item)
+        for tid, entries in self.covers.items():
+            # Keep the historical primary-factor shape for API consumers that
+            # expect one factor; describe() returns "multi" when needed.
+            entries.sort(key=lambda x: (x["node_id"], x["inbound_id"], x["scope"]))
+            own = [x for x in entries if not x["scope"]]
+            self.cover[tid] = (own or entries)[0]
 
-    def describe(self, traffic_id: int) -> Dict[str, Any]:
-        cover = self.cover.get(traffic_id)
-        override = self.override.get(traffic_id)
+        for row in conn.execute("SELECT traffic_id, inbound_id, factor_ppm FROM xui_factor_overrides WHERE state = 'active'"):
+            key = (int(row["traffic_id"]), int(row["inbound_id"] or 0))
+            self.override[key] = int(row["factor_ppm"])
+            self.override_any[key[0]] = int(row["factor_ppm"])
+        for row in conn.execute("SELECT traffic_id FROM xui_factor_excludes WHERE state = 'active'"):
+            self.excluded.add(int(row["traffic_id"]))
+
+    def describe(self, traffic_id: int, inbound_ids: Optional[List[int]] = None,
+                 primary_inbound_id: Optional[int] = None) -> Dict[str, Any]:
         if traffic_id in self.excluded:
-            return {"source": "excluded", "factor": None, "state": None, "base_factor": ppm_to_str(cover["ppm"]) if cover else None}
-        if cover is not None:
+            primary = self.cover.get(traffic_id)
+            return {"source": "excluded", "factor": None, "state": None,
+                    "base_factor": ppm_to_str(primary["ppm"]) if primary else None}
+        allowed = {int(x) for x in inbound_ids or []}
+        entries = list(self.covers.get(traffic_id, []))
+        if allowed:
+            entries = [x for x in entries if x["inbound_id"] in allowed]
+        # Collapse duplicated rows for the same inbound/rule, not different Nodes.
+        effective: Dict[Tuple[int, int], Dict[str, Any]] = {}
+        for entry in entries:
+            key = (entry["node_id"], entry["inbound_id"])
+            value = dict(entry)
+            override = self.override.get((traffic_id, entry["inbound_id"]))
             if override is not None:
-                return {"source": "override", "factor": ppm_to_str(override), "state": cover["state"], "base_factor": ppm_to_str(cover["ppm"])}
-            return {"source": "scope" if cover["scope"] else "single", "factor": ppm_to_str(cover["ppm"]),
-                    "state": cover["state"], "base_factor": ppm_to_str(cover["ppm"])}
-        if override is not None:
-            return {"source": "override_idle", "factor": ppm_to_str(override), "state": None, "base_factor": None}
+                value["base_ppm"] = value["ppm"]
+                value["ppm"] = override
+                value["is_override"] = True
+            old = effective.get(key)
+            if old is None or (old["scope"] and not value["scope"]):
+                effective[key] = value
+        if len(effective) > 1:
+            factors = [
+                {"node_id": x["node_id"], "inbound_id": x["inbound_id"],
+                 "factor": ppm_to_str(x["ppm"]), "state": x["state"],
+                 "source": "override" if x.get("is_override") else ("scope" if x["scope"] else "single")}
+                for x in sorted(effective.values(), key=lambda y: (y["node_id"], y["inbound_id"]))
+            ]
+            primary = next((x for x in effective.values() if x["inbound_id"] == primary_inbound_id),
+                           sorted(effective.values(), key=lambda y: (y["node_id"], y["inbound_id"]))[0])
+            primary_override = bool(primary.get("is_override"))
+            primary_source = "override" if primary_override else ("scope" if primary["scope"] else "single")
+            return {"source": "multi", "factor": "multiple", "state": None, "base_factor": None,
+                    "primary_factor": ppm_to_str(primary["ppm"]), "primary_source": primary_source,
+                    "multi_factors": factors}
+        if effective:
+            entry = next(iter(effective.values()))
+            if entry.get("is_override"):
+                return {"source": "override", "factor": ppm_to_str(entry["ppm"]),
+                        "state": entry["state"], "base_factor": ppm_to_str(entry["base_ppm"])}
+            return {"source": "scope" if entry["scope"] else "single",
+                    "factor": ppm_to_str(entry["ppm"]), "state": entry["state"],
+                    "base_factor": ppm_to_str(entry["ppm"])}
+        override_values = [v for (tid, iid), v in self.override.items()
+                           if tid == traffic_id and (not allowed or iid in allowed)]
+        if override_values:
+            return {"source": "override_idle", "factor": ppm_to_str(override_values[0]),
+                    "state": None, "base_factor": None}
         return {"source": "none", "factor": None, "state": None, "base_factor": None}
 
 
@@ -546,8 +613,8 @@ class Reader:
             none_info = {"source": "none", "factor": None, "state": None, "base_factor": None}
 
             def build(row: sqlite3.Row) -> Dict[str, Any]:
-                info = coverage.describe(row["id"]) if coverage else none_info
                 ids = sorted({int(x) for x in str(row["inbound_ids"] or "").split(",") if x.strip().isdigit()}) if linked else []
+                info = coverage.describe(row["id"], ids or [row["inbound_id"]], row["inbound_id"]) if coverage else none_info
                 return {"id": row["id"], "email": row["email"], "inbound_id": row["inbound_id"], "inbound_ids": ids or [row["inbound_id"]],
                         "enable": bool(row["enable"]),
                         "up": row["up"], "down": row["down"], "total": row["total"], "expiry_time": row["expiry_time"], **info}
@@ -608,28 +675,54 @@ class Reader:
             conn.close()
 
     def inbound_overlap(self, inbound_id: int) -> Dict[int, int]:
-        """Clients of this inbound that already sit under another scope: {other inbound id (0 = global): count}.
+        """Same-host/global scope collisions only; other Nodes are independent.
 
-        3x-ui lets one client belong to several inbounds and the engine factors a client once,
-        so a second scope over the same clients covers nobody and only produces repeated events."""
+        XuiFactor 0.7.0 applies a shared client's factor independently per Node.
+        A scope on another Node must therefore not block an inbound here.
+        """
         conn = connect_ro()
         try:
             if not has_factor_tables(conn):
                 return {}
             names = table_names(conn)
+            has_node_id = "inbounds" in names and any(r[1] == "node_id" for r in conn.execute("PRAGMA table_info(inbounds)"))
+            node_expr = "COALESCE(node_id,0)" if has_node_id else "0"
+            target = conn.execute("SELECT {} AS node_id FROM inbounds WHERE id=?".format(node_expr), (inbound_id,)).fetchone()
+            if target is None:
+                return {}
+            target_node = int(target["node_id"] or 0)
             if "client_inbounds" in names and "clients" in names:
-                rows = conn.execute("SELECT ct.id FROM client_inbounds ci JOIN clients c ON c.id = ci.client_id "
-                                    "JOIN client_traffics ct ON ct.email = c.email WHERE ci.inbound_id = ?", (inbound_id,)).fetchall()
+                rows = conn.execute(
+                    "SELECT DISTINCT ct.id FROM client_inbounds ci JOIN clients c ON c.id=ci.client_id "
+                    "JOIN client_traffics ct ON ct.email=c.email WHERE ci.inbound_id=?", (inbound_id,)).fetchall()
             else:
-                rows = conn.execute("SELECT id FROM client_traffics WHERE inbound_id = ?", (inbound_id,)).fetchall()
-            coverage = Coverage(conn)
-            shared: Dict[int, int] = {}
-            for row in rows:
-                cover = coverage.cover.get(row[0])
-                if cover and cover["scope"] and cover["scope_inbound"] != inbound_id:
-                    key = int(cover["scope_inbound"] or 0)
-                    shared[key] = shared.get(key, 0) + 1
-            return shared
+                rows = conn.execute("SELECT id FROM client_traffics WHERE inbound_id=?", (inbound_id,)).fetchall()
+            tids = [int(r[0]) for r in rows]
+            if not tids:
+                return {}
+            placeholders = ",".join("?" for _ in tids)
+            other_rows = conn.execute(
+                "SELECT DISTINCT rc.traffic_id, s.inbound_id AS scope_inbound "
+                "FROM xui_factor_rule_clients rc JOIN xui_factor_rules r ON r.id=rc.rule_id "
+                "JOIN xui_factor_scopes s ON s.rule_id=r.id "
+                "WHERE rc.traffic_id IN ({}) AND rc.missing_since IS NULL "
+                "AND r.state IN ('active','paused')".format(placeholders), tids).fetchall()
+            shared: Dict[int, set] = {}
+            for row in other_rows:
+                scope_id = int(row["scope_inbound"] or 0)
+                if scope_id == inbound_id:
+                    continue
+                if scope_id == 0:
+                    shared.setdefault(0, set()).add(int(row["traffic_id"]))
+                    continue
+                if has_node_id:
+                    node = conn.execute("SELECT COALESCE(node_id,0) FROM inbounds WHERE id=?", (scope_id,)).fetchone()
+                    scope_node = int(node[0] or 0) if node else 0
+                else:
+                    scope_node = 0
+                if scope_node == target_node:
+                    shared.setdefault(scope_id, set()).add(int(row["traffic_id"]))
+            return {key: len(values) for key, values in shared.items()}
         finally:
             conn.close()
 
@@ -661,19 +754,23 @@ class Reader:
         finally:
             conn.close()
 
-    def client_state(self, email: str) -> Optional[Dict[str, Any]]:
+    def client_state(self, email: str, inbound_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """Return per-inbound client-rule state, never another Node's rule."""
         conn = connect_ro()
         try:
             row = conn.execute("SELECT id, inbound_id FROM client_traffics WHERE email = ?", (email,)).fetchone()
             if row is None:
                 return None
-            state = {"traffic_id": row["id"], "inbound_id": row["inbound_id"], "own_rule": False, "override": False}
+            target_iid = int(inbound_id or row["inbound_id"] or 0)
+            state = {"traffic_id": row["id"], "inbound_id": target_iid, "own_rule": False, "override": False}
             if has_factor_tables(conn):
                 state["own_rule"] = conn.execute(
-                    "SELECT 1 FROM xui_factor_rules r WHERE r.email = ? AND r.state IN ('active','paused') "
-                    "AND r.id NOT IN (SELECT rule_id FROM xui_factor_scopes)", (email,)).fetchone() is not None
+                    "SELECT 1 FROM xui_factor_rules r WHERE r.email = ? AND r.inbound_id = ? "
+                    "AND r.state IN ('active','paused') AND r.id NOT IN (SELECT rule_id FROM xui_factor_scopes) LIMIT 1",
+                    (email, target_iid)).fetchone() is not None
                 state["override"] = conn.execute(
-                    "SELECT 1 FROM xui_factor_overrides WHERE traffic_id = ? AND state = 'active'", (row["id"],)).fetchone() is not None
+                    "SELECT 1 FROM xui_factor_overrides WHERE traffic_id = ? AND inbound_id = ? AND state = 'active' LIMIT 1",
+                    (row["id"], target_iid)).fetchone() is not None
             return state
         finally:
             conn.close()
@@ -693,7 +790,7 @@ def _state_matches(wanted: str, source: str) -> bool:
     if wanted in ("", "all"):
         return True
     if wanted == "factored":
-        return source in ("single", "scope", "override")
+        return source in ("single", "scope", "override", "multi")
     if wanted == "override":
         return source in ("override", "override_idle")
     return wanted == source
@@ -858,6 +955,7 @@ class Manager:
             if state is None:
                 raise FactorError(tr("کلاینتی با ایمیل «{}» پیدا نشد.", mail), 404)
             iid = iid or state["inbound_id"]
+            state = self.reader.client_state(mail, iid)
             self._require_running()
             if state["own_rule"] or state["override"]:
                 # Already governed: update through an override, which wins over any rule or scope.
@@ -871,11 +969,12 @@ class Manager:
     def remove_client(self, email: Any, inbound_id: Any = None) -> Dict[str, Any]:
         mail = parse_email(email)
         with self._lock:
-            state = self.reader.client_state(mail)
-            if state is None:
+            base_state = self.reader.client_state(mail)
+            if base_state is None:
                 raise FactorError(tr("کلاینتی با ایمیل «{}» پیدا نشد.", mail), 404)
-            iid = parse_id(inbound_id, tr("شناسه اینباند")) if inbound_id not in (None, "") else state["inbound_id"]
-            if not (state["own_rule"] or state["override"]):
+            iid = parse_id(inbound_id, tr("شناسه اینباند")) if inbound_id not in (None, "") else base_state["inbound_id"]
+            state = self.reader.client_state(mail, iid)
+            if not (state and (state["own_rule"] or state["override"])):
                 raise FactorError(tr("برای این کلاینت ضریب اختصاصی ثبت نشده است (ممکن است فقط زیر ضریب اینباند باشد)."), 404)
             self.tick()
             removed = []
@@ -1076,6 +1175,9 @@ class Manager:
         """Switch ``factor_on_managed_node`` in the engine config and restart the service so it takes effect."""
         if not isinstance(enabled, bool):
             raise FactorError(tr("مقدار نامعتبر است."))
+        role = self.node_info().get("role")
+        if enabled and role != "node":
+            raise FactorError(tr("فعال‌سازی ضریب روی پنل اصلی مجاز نیست؛ در ساختار Master/Node فاکتور فقط روی Master اجرا شود."), 409)
         path = settings.FACTOR_CONFIG_PATH
         with self._lock:
             try:

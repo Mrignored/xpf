@@ -20,6 +20,7 @@ export XFP_CONFIG="$PANEL_CONF"
 export XFP_FACTOR_CONFIG="${XFP_FACTOR_CONFIG:-$CONF_DIR/config.json}"
 export XFP_FACTOR_BIN="${XFP_FACTOR_BIN:-$ROOT/usr/local/bin/xui-factor}"
 export XFP_FACTOR_UNIT="${XFP_FACTOR_UNIT:-$SYSTEMD_DIR/xui-factor.service}"
+XFP_FACTOR_MIN_VERSION="0.7.0"
 export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 YES="${XFP_YES:-0}"          # 1 = never prompt, use defaults / flags
@@ -192,9 +193,32 @@ rollback_update() {
   return 0
 }
 
-health_check() {  # the new code must import, and the panel service (if used) must come up
+factor_engine_health_check() {
+  [ -x "$XFP_FACTOR_BIN" ] && [ -s "$XFP_FACTOR_CONFIG" ] || return 1
+  local raw version
+  raw="$("$XFP_FACTOR_BIN" version 2>/dev/null | sed -n '1{s/^XuiFactor[[:space:]]\+//;p;}' || true)"
+  python3 - "$raw" "$XFP_FACTOR_MIN_VERSION" <<'PYFACTOR'
+import re, sys
+
+def parse(value):
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$", value.strip())
+    return (int(m[1]), int(m[2]), int(m[3]), 0 if m[4] else 1) if m else None
+
+have, need = parse(sys.argv[1]), parse(sys.argv[2])
+sys.exit(0 if have is not None and need is not None and have >= need else 1)
+PYFACTOR
+  [ "$?" -eq 0 ] || return 1
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d,dict) else 1)' "$XFP_FACTOR_CONFIG" >/dev/null 2>&1 || return 1
+  "$XFP_FACTOR_BIN" --config "$XFP_FACTOR_CONFIG" doctor >/dev/null 2>&1 || return 1
+  # A stopped/disabled factor service can be intentional (maintenance/disable).
+  # The updater must not restart it or roll back a healthy panel solely for that.
+  return 0
+}
+
+health_check() {  # validate engine + python app + web service, when installed
   pyi 'import xfpanel, xfpanel.server, xfpanel.cli' >/dev/null 2>&1 || return 1
-  if has_systemd && [ -f "$SYSTEMD_DIR/$WEB_SERVICE.service" ] && [ -f "$APP_DIR/xfpanel/web/index.html" ]; then
+  factor_engine_health_check || return 1
+  if has_systemd && [ -d /run/systemd/system ] && [ -f "$SYSTEMD_DIR/$WEB_SERVICE.service" ] && [ -f "$APP_DIR/xfpanel/web/index.html" ]; then
     local i; for i in 1 2 3 4 5 6 7 8 9 10; do sysctl_ is-active --quiet "$WEB_SERVICE" && return 0; sleep 2; done
     return 1
   fi

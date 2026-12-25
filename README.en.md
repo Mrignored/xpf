@@ -1,8 +1,12 @@
-## v1.5.2 changes
+## v1.5.3 changes
 
-* Fixes traffic-impact totals for legacy engines that logged cumulative `extra_all_time` snapshots: each snapshot is converted into the newly added delta before totals and 24-hour figures are calculated.
-* Newer `extra_up` / `extra_down` per-tick events continue to be summed directly.
-* Adds a regression test covering mixed legacy and current event formats.
+* Sets XuiFactor `0.7.0` as the minimum engine baseline for Master/Node traffic attribution; already-installed newer engines are preserved and never downgraded.
+* Uses the fixed upstream `0.7.0` release assets and verifies their pinned SHA-256 before extraction and installation (AMD64 is bundled; ARM64 is downloaded when needed).
+* Preserves `/etc/xui-factor/config.json`, validates the installed version, `doctor`, and service state, and restores the previous engine/config files if installation or health validation fails.
+* The dashboard updater now validates engine health (minimum `0.7.0`) in addition to Python imports and the web service; it will not report a successful update when the engine is unhealthy.
+* Existing panel UI and API features are retained; this release focuses on the installer, health checks, and engine version alignment.
+
+**Compatibility note:** XuiFactor `0.7.0` documents Master/Node support. This XPF release was integration-tested against the actual 0.7.0 binary using a synthetic SQLite Master database with per-Node traffic counters and staged installer upgrades. That is not a live test against your production 3x-ui database. 3x-ui `3.13.0` is the current stable release as of 2026-12-25; after upgrading it, run `xfp doctor` and verify traffic accounting with a test client on the Master and each Node.
 
 # XuiFactor Web Panel
 
@@ -14,7 +18,7 @@ A web panel (and `xfp` terminal tool) for [XuiFactor](https://github.com/PdYrust
 bash <(curl -Ls https://raw.githubusercontent.com/Mrignored/xpf/main/install.sh)
 ```
 
-The installer downloads the latest release, installs xui-factor and its service, then asks whether you want the web panel (port 909 by default, username/password, optional domain or IP SSL via Let's Encrypt).
+The installer downloads the latest release, installs or verifies the pinned xui-factor engine and its service as needed, then asks whether you want the web panel (port 909 by default, username/password, optional domain or IP SSL via Let's Encrypt).
 Unattended: `... --yes --port 909 --username admin --password 'Pass#1234' --domain panel.example.com` (`--ip-cert`, `--no-ssl`, `--no-web`, `--version v1.1.0`).
 
 ## v1.5.1 changes
@@ -23,7 +27,16 @@ Unattended: `... --yes --port 909 --username admin --password 'Pass#1234' --doma
 * Traffic impact is calculated in a single aggregate pass instead of two scans.
 * Recent non-traffic events are found by inspecting at most the latest 512 event rows.
 * Factored-client totals are calculated in SQL without building a full in-memory coverage map.
-* Existing factor records, panel configuration, and the bundled `xui-factor` engine are left unchanged by this panel update.
+* Existing factor records and panel configuration are left unchanged by a panel-only update. Engine upgrades preserve the prior service state and use the pinned official engine package.
+
+## Changes in 1.5.3
+
+* Bundled the verified official XuiFactor `0.7.0` Linux AMD64 archive; ARM64 is fetched from the official release and checksum-verified.
+* Client coverage now displays multiple independent factors for clients shared across Nodes.
+* Overlap checks reject same-Node/global conflicts but allow independent scopes on different Nodes.
+* Client rule and override state is scoped to the requested inbound.
+* Enabling `factor_on_managed_node` is blocked on Master/Standalone panels.
+* Engine upgrades preserve the previous service active/enabled state; panel updates no longer start an intentionally stopped factor service. The staged installer tests cover fresh installation and upgrade from a 0.6.0 binary while preserving a custom SQLite path.
 
 ## Features
 
@@ -37,14 +50,29 @@ Unattended: `... --yes --port 909 --username admin --password 'Pass#1234' --doma
 
 ## Publish on GitHub
 
-1. Create a **public** repository and copy this project into it (keep `vendor/` and `.github/`).
+For the detailed Windows PowerShell publishing steps and the Master/SQLite migration runbook, see [`PUBLISH-UPGRADE-FA.md`](PUBLISH-UPGRADE-FA.md).
+
+1. Create a **public** repository and copy the complete release bundle into it. Keep `.github/`, `tests/`, `tools/`, and the verified AMD64 engine archive under `vendor/`.
 2. `bash tools/set-repo.sh USER/REPO` (sets your repository in `install.sh` and the READMEs).
-3. `git add -A && git commit -m "v1.1.0" && git push -u origin main && git tag v1.1.0 && git push origin v1.1.0` - the workflow creates the GitHub Release.
+3. `git add -A && git commit -m "v1.1.0" && git push -u origin main` - after tests pass, the workflow creates the matching tag and GitHub Release automatically; do not create the tag manually.
 4. Users install with the one-liner above.
 
 ## Release a new version
 
 Copy the new files into the repo, then `bash tools/release.sh 1.2.0 "note"` (bumps `__version__`, commits, tags `v1.2.0`, pushes). Installed panels show the update within the hour (or immediately with the check button).
+
+## Safe 3x-ui migration (Master + SQLite)
+
+If you plan to upgrade 3x-ui and recreate factor rules from scratch:
+
+1. First create a full database backup with `sudo xfp backup --full` and keep the printed path. The smaller safety backup created by `xfp purge` is not a substitute for a full DB backup.
+2. Run `sudo xfp clear-all` first. It performs a final `tick` and removes all existing rules/scopes/overrides.
+3. Then run `sudo xfp purge`; it stops/disables the service and drops only `xui_factor_*` tables.
+4. `purge` does not reset 3x-ui's own `client_traffics` counters or subtract extra bytes previously applied. Client traffic counters and history remain intact.
+5. Upgrade 3x-ui and let its database migrations finish. Then update XPF to `1.5.3` from the dashboard. Because `xfp purge` removed the old unit, the installer recreates the service with verified engine `0.7.0`; the existing engine config is preserved.
+6. Verify with `sudo xfp doctor`, `sudo xfp node-factor status`, `sudo xui-factor --config /etc/xui-factor/config.json report`, and `sudo xui-factor --config /etc/xui-factor/config.json reconcile --dry-run`. On the Master, `factor_on_managed_node` must remain off.
+7. The optional XuiFactor `factor shim` is off by default; do not enable it for a Master/Node setup.
+8. Test one client with a factor on a local inbound and one on a node inbound. Recreate production factors only after traffic and reports look correct.
 
 ## Updating a server
 
@@ -54,13 +82,23 @@ Updates run code from your repository as root: enable two-factor authentication 
 ## Behaviour notes (v1.3)
 
 * The factor is >= 1 (engine limit). `0.5` is not possible with the official engine; the panel refuses it with a clear message.
-* **Nodes:** install the factor on the master only (it factors node traffic once). A panel that is a node refuses ticks by default (`role: node`). The "Factor on nodes" switch (Maintenance) or `xfp node-factor on|off` flips the engine's `factor_on_managed_node` and restarts the service. Enable it only when the master does not factor the same clients, otherwise traffic is multiplied twice.
+* **Nodes:** in a Master with multiple Nodes, install and run XuiFactor on the Master only. The Master reads each Node counter independently and applies the factor there; do not install a second factor engine on the Nodes. `factor_on_managed_node` must remain off on the Master, and v1.5.3 blocks enabling it on a Master/Standalone panel. It can only be changed when this panel is itself a managed Node in the special Node-side setup.
 * The engine identifies clients by e-mail: renaming a client in 3x-ui makes it a new client; set its factor again.
 * Clients are listed in the same order as the 3x-ui clients page (by client id).
 * Fonts: drop a `.woff2` (e.g. `Vazirmatn.woff2`) into `xfpanel/web/fonts/` and the panel uses it automatically; otherwise system fonts are used.
 
 ## Limits
 
-SQLite databases only for the web panel (CLI works with PostgreSQL); the bundled engine is `linux_amd64` (put an `arm64` release into `vendor/` for ARM). Python 3.8+ is required (installed automatically).
+SQLite databases only for the web panel (CLI works with PostgreSQL). The verified official XuiFactor `0.7.0` AMD64 archive is bundled under `vendor/`; ARM64 is downloaded from the official release when needed and checked against a pinned SHA-256. Python 3.8+ is required (installed automatically).
 
 License: AGPL-3.0 (same as XuiFactor).
+
+## Build a complete offline bundle
+
+This bundle includes the full XPF source, tests, GitHub workflows, and the verified official XuiFactor 0.7.0 AMD64 archive. Rebuild the ZIP on Linux with `zip`, `tar`, and `sha256sum` installed:
+
+```bash
+bash tools/build-full-bundle.sh
+```
+
+The default output is `dist/xpf-v1.5.3-full-source.zip`. The builder verifies the bundled AMD64 archive and its contents. If an ARM64 archive is also placed in `vendor/`, it verifies and includes that too; otherwise the installer fetches the official ARM64 asset online and verifies its pinned SHA-256. No 0.6.0 engine archive is included in the release bundle.

@@ -1,5 +1,4 @@
-# Every push to main whose version (xfpanel/__init__.py) has no Release yet creates
-# the tag vX.Y.Z and a GitHub Release. Servers then offer the update.
+# Test against the exact official XuiFactor engine before publishing a dashboard release.
 name: release
 on:
   push:
@@ -11,11 +10,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download and verify official XuiFactor 0.7.0
+        shell: bash
+        run: |
+          case "$(uname -m)" in
+            x86_64) arch=amd64; sha=c1b4a79e79790e475bffac9c289f596ac45620d3d1578b115a104561a2b0eab3 ;;
+            aarch64) arch=arm64; sha=482e548665671a20c9dd8aeb812fdec451c17d2c69f266ffb10d766288491fc6 ;;
+            *) echo "Unsupported runner architecture"; exit 1 ;;
+          esac
+          file="xui-factor_v0.7.0_linux_${arch}.tar.gz"
+          curl -fL --retry 3 "https://github.com/PdYrust/XuiFactor/releases/download/v0.7.0/${file}" -o "$file"
+          echo "$sha  $file" | sha256sum -c -
+          mkdir engine && tar -xzf "$file" -C engine
+          echo "XFP_TEST_BIN=$GITHUB_WORKSPACE/engine/xui-factor_v0.7.0_linux_${arch}/xui-factor" >> "$GITHUB_ENV"
+      - name: Run Python integration tests
+        run: python -m unittest discover -s tests -v
+      - name: Check translations
+        run: node tests/i18n_check.js
+      - name: Run UI smoke test
+        run: node tests/ui_smoke.js
       - name: Create the release if this version is new
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ver="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' xfpanel/__init__.py | tr -d '\r')"
+          ver="$(sed -n 's/^__version__ = \"\(.*\)\"/\1/p' xfpanel/__init__.py | tr -d '\r')"
           [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "unreadable version '$ver'"; exit 1; }
           if gh release view "v$ver" >/dev/null 2>&1; then echo "v$ver is already released"; exit 0; fi
           flags=""; [[ "$ver" == *-* ]] && flags="--prerelease"

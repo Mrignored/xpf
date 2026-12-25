@@ -80,4 +80,5 @@ EN = {
     'فایل تنظیمات فاکتور پیدا نشد: {}': 'The factor config file was not found: {}',
     'فایل تنظیمات فاکتور خراب است: {}': 'The factor config file is damaged: {}',
     'نوشتن فایل تنظیمات ناموفق بود: {}': 'Writing the config file failed: {}',
+    'فعال‌سازی ضریب روی پنل اصلی مجاز نیست؛ در ساختار Master/Node فاکتور فقط روی Master اجرا شود.': 'Enabling node-side factoring is forbidden on the Master; in a Master/Node setup, run the factor on the Master only.',
 }

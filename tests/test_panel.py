@@ -117,6 +117,7 @@ class PanelTest(unittest.TestCase):
 
     def setUp(self):
         build_db()
+        self.mgr.reader.invalidate()
         shutil.rmtree(os.environ["XFP_BACKUP_DIR"], ignore_errors=True)  # every test starts with no backups
         self.c = Client(self.port)
         status, _ = self.c.post("/api/login", {"username": "admin", "password": "secret-pass-1"})
@@ -451,23 +452,116 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(lst["items"][0]["inbound_ids"], [1, 2, 3])
         self.assertEqual(lst["total"], 1)
 
+    def test_xuifactor_070_node_traffic_is_factored_per_node(self):
+        # Exercise the actual 0.7.0 per-node counter path on a Master database.
+        conn = sqlite3.connect(DB)
+        conn.execute("ALTER TABLE inbounds ADD COLUMN node_id INTEGER DEFAULT 0")
+        conn.execute("CREATE TABLE nodes(id INTEGER PRIMARY KEY, name TEXT, enable INTEGER DEFAULT 1)")
+        conn.execute("CREATE TABLE node_client_traffics(id INTEGER PRIMARY KEY AUTOINCREMENT,node_id INTEGER,email TEXT,up INTEGER,down INTEGER,UNIQUE(node_id,email))")
+        conn.executemany("INSERT INTO nodes(id,name,enable) VALUES(?,?,1)", [(1, "node-de"), (2, "node-us")])
+        conn.execute("UPDATE inbounds SET node_id=1 WHERE id=2")
+        conn.execute("UPDATE inbounds SET node_id=2 WHERE id=3")
+        conn.execute("INSERT INTO node_client_traffics(node_id,email,up,down) VALUES(1,'user4',1000,1500),(2,'user4',2000,2500)")
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(4,3,'',0)")
+        conn.commit(); conn.close()
+        self.mgr.reader.invalidate()
+        self.assertEqual(self.mgr.node_info()["role"], "master")
+        with open(FACTOR_CFG) as fh:
+            self.assertFalse(json.load(fh).get("factor_on_managed_node", False))
+
+        self.mgr.cli_strict("enable-all", "--inbound-id", "2", "--factor", "2", "--once")
+        self.mgr.cli_strict("enable-all", "--inbound-id", "3", "--factor", "3", "--once")
+        # Simulate the 3x-ui Master merging new cumulative traffic from each Node.
+        conn = sqlite3.connect(DB)
+        conn.execute("UPDATE node_client_traffics SET up=up+100,down=down+50 WHERE node_id=1 AND email='user4'")
+        conn.execute("UPDATE node_client_traffics SET up=up+200,down=down+80 WHERE node_id=2 AND email='user4'")
+        conn.execute("UPDATE client_traffics SET up=up+300,down=down+130 WHERE email='user4'")
+        conn.commit(); conn.close()
+
+        tick = self.mgr.cli("tick", timeout=60)
+        self.assertTrue(tick.ok, tick.err or tick.out)
+        conn = sqlite3.connect(DB)
+        counters = conn.execute("SELECT up,down FROM client_traffics WHERE email='user4'").fetchone()
+        applied = conn.execute("SELECT message FROM xui_factor_events WHERE event_type='traffic_applied'").fetchall()
+        per_node = conn.execute("SELECT COUNT(*) FROM xui_factor_rule_client_nodes WHERE traffic_id=4").fetchone()[0]
+        conn.close()
+        self.assertEqual(counters, (1800, 2340))  # initial 1000/2000 + merged delta + factor extra
+        self.assertGreaterEqual(per_node, 2)
+        self.assertTrue(any("extra_up=500" in row[0] and "extra_down=210" in row[0] for row in applied), applied)
+        dry = self.mgr.cli("reconcile", "--dry-run", timeout=60)
+        self.assertTrue(dry.ok, dry.err or dry.out)
+        self.assertTrue(self.mgr.cli("doctor", timeout=30).ok)
+
     def test_node_factoring_switch(self):
         status, info = self.c.get("/api/node")
         self.assertEqual(status, 200)
-        self.assertIn(info["role"], ("standalone", "unknown"))  # "unknown" only with an engine older than 0.6
+        self.assertIn(info["role"], ("standalone", "master", "unknown"))
         self.assertIs(info["factor_on_managed_node"], False)
         os.chmod(FACTOR_CFG, 0o600)
+        # A Master (and standalone panel) must never enable node-side factoring.
+        status, body = self.c.post("/api/actions/node-factor", {"enabled": True})
+        self.assertEqual(status, 409)
+        with open(FACTOR_CFG) as fh:
+            self.assertIs(json.load(fh).get("factor_on_managed_node", False), False)
+        # A real managed Node may enable/disable its own sidecar.
+        original = self.mgr.node_info
+        def fake_node_info():
+            with open(FACTOR_CFG) as fh:
+                current = json.load(fh).get("factor_on_managed_node", False)
+            return {"role": "node", "nodes": 0, "factor_on_managed_node": current}
+        self.mgr.node_info = fake_node_info
         status, info = self.c.post("/api/actions/node-factor", {"enabled": True})
         self.assertEqual(status, 200)
         self.assertEqual((info["factor_on_managed_node"], info["changed"]), (True, True))
         with open(FACTOR_CFG) as fh:
             self.assertIs(json.load(fh)["factor_on_managed_node"], True)
         self.assertEqual(os.stat(FACTOR_CFG).st_mode & 0o777, 0o600)
-        self.assertTrue(self.mgr.cli("doctor").ok)  # the rewritten config still loads
+        self.assertTrue(self.mgr.cli("doctor").ok)
         self.assertIs(self.c.post("/api/actions/node-factor", {"enabled": True})[1]["changed"], False)
         self.assertIs(self.c.post("/api/actions/node-factor", {"enabled": False})[1]["factor_on_managed_node"], False)
+        self.mgr.node_info = original
         for bad in ("yes", 1, None):
             self.assertNotEqual(self.c.post("/api/actions/node-factor", {"enabled": bad})[0], 200, bad)
+
+    def test_master_shared_client_has_independent_node_factors(self):
+        # Master has one local inbound and one inbound owned by a remote Node.
+        conn = sqlite3.connect(DB)
+        conn.execute("ALTER TABLE inbounds ADD COLUMN node_id INTEGER DEFAULT 0")
+        conn.execute("CREATE TABLE nodes(id INTEGER PRIMARY KEY, name TEXT, enable INTEGER DEFAULT 1)")
+        conn.execute("INSERT INTO nodes(id,name,enable) VALUES(20,'node-20',1)")
+        conn.execute("UPDATE inbounds SET node_id=20 WHERE id=2")
+        # user4 has the same 3x-ui identity on both the Master and the Node.
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(4,1,'',0)")
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(4,3,'',0)")
+        conn.commit(); conn.close()
+
+        self.assertEqual(self.mgr.node_info()["role"], "master")
+        # Independent direct client rules on two different hosts must both be
+        # stored as rules (not mistaken for an existing rule on the other host).
+        a = self.mgr.set_client("user4", 1, "2")
+        b = self.mgr.set_client("user4", 2, "3")
+        self.assertEqual(a["mode"], "rule")
+        self.assertEqual(b["mode"], "rule")
+
+        _, clients = self.c.get("/api/clients?q=user4&size=50")
+        item = next(x for x in clients["items"] if x["email"] == "user4")
+        self.assertEqual(item["source"], "multi")
+        self.assertEqual(item["factor"], "multiple")
+        self.assertEqual({x["factor"] for x in item["multi_factors"]}, {"2", "3"})
+
+        # Removing the Node's rule must not remove the Master rule for same email.
+        status, result = self.c.post("/api/clients/remove", {"items": [{"email": "user4", "inbound_id": 2}]})
+        self.assertEqual(status, 200, result)
+        local_state = self.mgr.reader.client_state("user4", 1)
+        remote_state = self.mgr.reader.client_state("user4", 2)
+        self.assertTrue(local_state["own_rule"])
+        self.assertFalse(remote_state["own_rule"])
+
+        # A scope on another Node is not an overlap; a scope on the same host is.
+        self.mgr.cli_strict("disable", "--email", "user4", "--inbound-id", "1")
+        self.mgr.set_inbound(1, "2")
+        self.assertEqual(self.mgr.reader.inbound_overlap(2), {})
+        self.assertEqual(self.mgr.reader.inbound_overlap(3), {1: 1})
 
     def test_events_filters(self):
         self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": "2"})
@@ -888,3 +982,13 @@ class UnitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def load_tests(loader, standard_tests, pattern):
+    """Run each concrete test exactly once despite fixture-sharing subclasses."""
+    suite = unittest.TestSuite()
+    classes = (PanelTest, BackupTest, OverlapTest, UpdateAndLanguageTest, UnitTests)
+    for cls in classes:
+        names = [name for name in cls.__dict__ if name.startswith("test_")]
+        suite.addTests(cls(name) for name in sorted(names))
+    return suite

@@ -80,6 +80,7 @@
     scope: [t('ضریب اینباند'), ''],
     override: [t('اختصاصی (روی ضریب دیگر)'), 'ok'],
     override_idle: [t('اختصاصی (بدون پوشش فعال)'), 'warn'],
+    multi: [t('چند ضریب روی نودها'), 'ok'],
     excluded: [t('مستثنی از ضریب'), 'warn'],
     none: ['—', ''],
   };
@@ -178,8 +179,8 @@
       sizeSel);
   };
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-  const factorBadge = (factor, st) => (factor
-    ? h('span', { class: 'tag factor' }, '×' + factor + (st === 'paused' ? ' ⏸' : ''))
+  const factorBadge = (factor, st, multi) => (factor
+    ? h('span', { class: 'tag factor', title: multi && multi.length ? multi.map((x) => 'Node ' + x.node_id + ' / Inbound ' + x.inbound_id + ': ×' + x.factor).join('\n') : '' }, factor === 'multiple' ? t('چندگانه') : '×' + factor + (st === 'paused' ? ' ⏸' : ''))
     : h('span', { class: 'muted' }, '—'));
 
   // -------------------------------------------------------------------- state
@@ -466,16 +467,17 @@
       const all = h('input', { type: 'checkbox', checked: keys.length > 0 && keys.every((k) => selected.has(k)), onchange: (e) => { p.items.forEach((c) => (e.target.checked ? selected.set(c.email, c.inbound_id) : selected.delete(c.email))); syncBulk(); load().catch(fail); } });
       const rows = p.items.map((c) => {
         const [label, kind] = SOURCE[c.source] || [c.source, ''];
-        const own = c.source === 'single' || c.source === 'override' || c.source === 'override_idle';
+        const own = c.source === 'single' || c.source === 'override' || c.source === 'override_idle' || (c.source === 'multi' && ['single', 'override'].includes(c.primary_source));
         return h('tr', { class: selected.has(c.email) ? 'selected' : '' },
           h('td', {}, h('input', { type: 'checkbox', checked: selected.has(c.email), onchange: (e) => { e.target.checked ? selected.set(c.email, c.inbound_id) : selected.delete(c.email); syncBulk(); e.target.closest('tr').classList.toggle('selected', e.target.checked); } })),
           h('td', { class: 'ltr' }, c.email, c.enable ? null : h('span', { class: 'tag bad', style: 'margin-inline-start:6px' }, t('غیرفعال'))),
           h('td', { class: 'ltr' }, (c.inbound_ids || [c.inbound_id]).join(', ')), h('td', { class: 'ltr' }, bytes((c.up || 0) + (c.down || 0))),
-          h('td', {}, factorBadge(c.factor, c.state)),
+          h('td', {}, factorBadge(c.factor, c.state, c.multi_factors)),
           h('td', {}, h('span', { class: 'tag ' + kind }, label), c.source === 'override' && c.base_factor ? h('span', { class: 'muted', style: 'margin-inline-start:6px' }, t('(پایه ×') + c.base_factor + ')') : null),
           h('td', {}, h('div', { class: 'actions' },
             h('button', { class: 'btn small', onclick: async () => {
-              const f = await askFactor((own ? t('ویرایش') : t('ثبت')) + t(' ضریب ') + c.email, own ? c.factor : '', c.source === 'scope' ? t('این کلاینت اکنون ضریب اینباند را دارد؛ ثبت ضریب، ضریب اختصاصی روی آن می‌گذارد.') : '');
+              const primarySource = c.source === 'multi' ? c.primary_source : c.source;
+              const f = await askFactor((own ? t('ویرایش') : t('ثبت')) + t(' ضریب ') + c.email, own ? (c.primary_factor || c.factor) : '', primarySource === 'scope' ? t('این کلاینت اکنون ضریب اینباند را دارد؛ ثبت ضریب، ضریب اختصاصی روی آن می‌گذارد.') : '');
               if (!f) return;
               try { const r = await api('POST', '/api/clients/set', { items: [{ email: c.email, inbound_id: c.inbound_id }], factor: f }); summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r); await load(); } catch (e) { fail(e); }
             } }, own ? t('ویرایش') : t('ثبت ضریب')),
@@ -674,9 +676,12 @@
     const roleName = { standalone: t('مستقل'), master: t('سرور اصلی'), node: t('نود'), unknown: t('نامشخص') };
     const paintNode = (info) => {
       const on = !!info.factor_on_managed_node;
+      const isNode = info.role === 'node';
       nodeStatus.textContent = t('نقش این پنل: ') + (roleName[info.role] || roleName.unknown) + (info.nodes ? ' (' + num(info.nodes) + t(' نود') + ')' : '')
         + ' — ' + t('ضریب روی نود: ') + (on ? t('فعال') : t('غیرفعال'));
-      nodeBtnOn.disabled = on; nodeBtnOff.disabled = !on;
+      nodeBtnOn.disabled = !isNode || on; nodeBtnOff.disabled = !isNode || !on;
+      nodeBtnOn.title = isNode ? '' : t('این گزینه فقط روی سروری که خودش Node است قابل فعال‌سازی است.');
+      nodeBtnOff.title = isNode ? '' : t('تنظیم ضریب Node فقط روی سرور Node قابل تغییر است.');
     };
     const setNode = (enabled) => async () => {
       const text = enabled ? t('ضریب روی نود فعال شود؟ فقط اگر سرور اصلی همین کلاینت‌ها را ضریب نمی‌دهد فعالش کنید، وگرنه ترافیک دو بار ضرب می‌شود.')
@@ -691,7 +696,7 @@
         h('button', { class: 'btn', onclick: async () => { if (await confirmBox(t('فاکتور به‌طور کامل غیرفعال شود؟'), { danger: true, ok: t('غیرفعال‌سازی') })) act(t('غیرفعال‌سازی'), '/api/actions/disable')(); } }, t('غیرفعال‌سازی کامل فاکتور')),
         h('button', { class: 'btn primary', onclick: act(t('فعال‌سازی'), '/api/actions/enable') }, t('فعال‌سازی مجدد'))]),
       h('div', { class: 'card' }, h('h2', {}, t('ضریب روی نودها')),
-        h('p', {}, t('اگر 3x-ui شما نود دارد، ضریب را فقط روی سرور اصلی نصب کنید تا ترافیک نودها یک بار ضرب شود. روی پنلی که نود است، ضریب به‌صورت پیش‌فرض اعمال نمی‌شود؛ با این سوئیچ می‌توانید آن را فعال یا غیرفعال کنید.')),
+        h('p', {}, t('در ساختار Master/Node فاکتور را فقط روی Master نصب و اجرا کنید. این گزینه فقط برای سناریوی خاصی است که پنل فعلی خودش Node باشد؛ فعال‌سازی آن روی Master باعث دوبار محاسبه شدن ترافیک می‌شود.')),
         nodeStatus, h('div', { class: 'row' }, [nodeBtnOn, nodeBtnOff])),
       card(t('پاکسازی همه ضریب‌ها'), t('همه ضریب‌های اینباند، کلاینت و سراسری حذف می‌شود. سرویس روشن می‌ماند و می‌توانید دوباره ضریب ثبت کنید.'), [
         h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox(t('همه ضریب‌ها پاک شود؟ این کار قابل بازگشت نیست.'), { danger: true, ok: t('پاکسازی') })) act(t('پاکسازی ضریب‌ها'), '/api/actions/clear-all')(); } }, t('پاکسازی کل ضریب‌ها'))]),

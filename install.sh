@@ -18,6 +18,7 @@ XFP_REPO="${XFP_REPO:-Mrignored/xpf}"
 ORIG_ARGS=("$@")
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || echo /nonexistent)"
 ROOT="${DESTDIR:-}"
+FACTOR_CONFIG="$ROOT/etc/xui-factor/config.json"
 APP_DIR="$ROOT/opt/xui-factor-panel"
 BIN_DIR="$ROOT/usr/local/bin"
 SRC_STASH="$ROOT/opt/xui-factor-panel-src"
@@ -106,23 +107,158 @@ bootstrap_online() {
 }
 
 # ------------------------------------------------------------------- local install
-install_factor() {   # install_factor [only-if-different]
-  local arch pkg dir installed bundled
-  case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) die "unsupported CPU: $(uname -m)" ;; esac
-  pkg="$(ls "$HERE"/vendor/xui-factor_*_linux_"$arch".tar.gz 2>/dev/null | head -n1 || true)"
-  [ -n "$pkg" ] || die "no xui-factor release for linux_$arch in vendor/ (download xui-factor_*_linux_$arch.tar.gz from https://github.com/PdYrust/XuiFactor/releases and put it there)"
-  TMP_PKG="$(mktemp -d)"; trap 'rm -rf "${TMP_PKG:-}"' EXIT
-  tar -xzf "$pkg" -C "$TMP_PKG"
-  dir="$(find "$TMP_PKG" -maxdepth 1 -mindepth 1 -type d | head -n1)"
-  [ -f "$dir/scripts/install.sh" ] || die "unexpected package layout"
-  if [ "${1:-}" = only-if-different ] && [ -x "$BIN_DIR/xui-factor" ]; then
-    installed="$("$BIN_DIR/xui-factor" version 2>/dev/null | head -n1 | awk '{print $2}' || true)"
-    bundled="$(tr -d '[:space:]v' < "$dir/VERSION" 2>/dev/null || true)"
-    if [ -n "$installed" ] && [ "$installed" = "$bundled" ]; then info "xui-factor $installed is already installed"; return 0; fi
+# Keep the engine version explicit and verify the official release archive before
+# replacing the running engine. The v0.6.0 wildcard is intentionally removed:
+# v0.7.0 adds the Master/Node traffic attribution used by current 3x-ui.
+FACTOR_VERSION="0.7.0"
+FACTOR_RELEASE="https://github.com/PdYrust/XuiFactor/releases/download/v${FACTOR_VERSION}"
+FACTOR_SHA_AMD64="c1b4a79e79790e475bffac9c289f596ac45620d3d1578b115a104561a2b0eab3"
+FACTOR_SHA_ARM64="482e548665671a20c9dd8aeb812fdec451c17d2c69f266ffb10d766288491fc6"
+
+version_at_least() {  # version_at_least HAVE NEED; stable release sorts above prerelease
+  python3 - "$1" "$2" <<'PYVER'
+import re, sys
+
+def parse(value):
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$", value.strip())
+    if not m:
+        return None
+    return (int(m[1]), int(m[2]), int(m[3]), 0 if m[4] else 1)
+
+have, need = parse(sys.argv[1]), parse(sys.argv[2])
+sys.exit(0 if have is not None and need is not None and have >= need else 1)
+PYVER
+}
+
+factor_service_active() {
+  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] \
+    && [ -f "$SYSTEMD_DIR/xui-factor.service" ] \
+    && systemctl is-active --quiet xui-factor.service
+}
+
+factor_service_enabled() {
+  command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] \
+    && [ -f "$SYSTEMD_DIR/xui-factor.service" ] \
+    && systemctl is-enabled --quiet xui-factor.service
+}
+
+restore_factor_snapshot() {
+  local tmp_pkg="$1" had_binary="$2" had_share="$3" had_unit="$4" had_stash="$5" had_config="$6" was_active="$7" was_enabled="$8"
+  warn "restoring the previous XuiFactor installation"
+  if [ "$had_binary" = 1 ]; then install -m 0755 "$tmp_pkg/old-xui-factor" "$BIN_DIR/xui-factor"; else rm -f "$BIN_DIR/xui-factor"; fi
+  if [ "$had_share" = 1 ]; then rm -rf "$ROOT/usr/local/share/xui-factor"; cp -a "$tmp_pkg/old-share" "$ROOT/usr/local/share/xui-factor"; else rm -rf "$ROOT/usr/local/share/xui-factor"; fi
+  if [ "$had_unit" = 1 ]; then install -D -m 0644 "$tmp_pkg/old-unit" "$SYSTEMD_DIR/xui-factor.service"; else rm -f "$SYSTEMD_DIR/xui-factor.service"; fi
+  if [ "$had_stash" = 1 ]; then rm -rf "$SRC_STASH"; cp -a "$tmp_pkg/old-stash" "$SRC_STASH"; else rm -rf "$SRC_STASH"; fi
+  if [ "$had_config" = 1 ]; then install -D -m 0600 "$tmp_pkg/old-config.json" "$FACTOR_CONFIG"; else rm -f "$FACTOR_CONFIG"; fi
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ "$had_unit" = 1 ]; then
+      if [ "$was_enabled" = 1 ]; then systemctl enable xui-factor.service >/dev/null 2>&1 || true
+      else systemctl disable xui-factor.service >/dev/null 2>&1 || true; fi
+      if [ "$was_active" = 1 ]; then systemctl restart xui-factor.service >/dev/null 2>&1 || true
+      else systemctl stop xui-factor.service >/dev/null 2>&1 || true; fi
+    else
+      systemctl disable --now xui-factor.service >/dev/null 2>&1 || true
+    fi
   fi
-  info "Installing xui-factor from $(basename "$pkg")"
-  rm -rf "$SRC_STASH"; mkdir -p "$SRC_STASH"; cp -a "$dir" "$SRC_STASH/"   # kept for `xfp uninstall --all`
-  (cd "$dir" && sh scripts/install.sh)
+}
+
+install_factor() {   # install_factor [only-if-different]
+  local arch pkg dir installed bundled actual expected tmp_pkg install_rc
+  local had_binary=0 had_share=0 had_unit=0 had_stash=0 had_config=0 was_active=0 was_enabled=0 use_update_script=0
+  case "$(uname -m)" in
+    x86_64|amd64) arch=amd64; expected="$FACTOR_SHA_AMD64" ;;
+    aarch64|arm64) arch=arm64; expected="$FACTOR_SHA_ARM64" ;;
+    *) die "unsupported CPU: $(uname -m)" ;;
+  esac
+
+  installed=""
+  if [ -x "$BIN_DIR/xui-factor" ]; then
+    installed="$("$BIN_DIR/xui-factor" version 2>/dev/null | sed -n '1{s/^XuiFactor[[:space:]]\+//;p;}' || true)"
+  fi
+
+  # An already-installed supported engine is not an instruction to start it.
+  # In particular, preserve an intentionally stopped/disabled factor service.
+  # If `xfp purge` removed the unit, reinstall the pinned package to recreate it.
+  if version_at_least "$installed" "$FACTOR_VERSION"; then
+    if [ -f "$SYSTEMD_DIR/xui-factor.service" ]; then
+      info "xui-factor $installed is already installed; preserving its current service state"
+      return 0
+    elif version_at_least "$installed" "0.7.1"; then
+      die "xui-factor $installed is newer than the pinned minimum, but its service unit is missing; refusing to replace it with $FACTOR_VERSION"
+    fi
+  fi
+
+  pkg="$HERE/vendor/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz"
+  tmp_pkg="$(mktemp -d)"
+  TMP_PKG="$tmp_pkg"
+  trap 'rm -rf "${TMP_PKG:-}"' EXIT
+  if [ ! -f "$pkg" ]; then
+    pkg="$tmp_pkg/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz"
+    info "Downloading official XuiFactor $FACTOR_VERSION for linux_$arch"
+    curl -fL --retry 3 --connect-timeout 15 --max-time 600 \
+      -o "$pkg" "$FACTOR_RELEASE/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz" \
+      || die "could not download XuiFactor $FACTOR_VERSION; the current engine was not intentionally replaced"
+  fi
+
+  actual="$(sha256sum "$pkg" | awk '{print $1}')"
+  [ "$actual" = "$expected" ] || die "XuiFactor archive checksum mismatch (expected $expected, got $actual); refusing to install"
+  mkdir -p "$tmp_pkg/extracted"
+  tar -tzf "$pkg" >/dev/null 2>&1 || die "XuiFactor archive is not a valid gzip tarball"
+  tar -xzf "$pkg" -C "$tmp_pkg/extracted"
+  dir="$(find "$tmp_pkg/extracted" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+  [ -n "$dir" ] && [ -f "$dir/scripts/install.sh" ] && [ -f "$dir/scripts/update.sh" ] && [ -x "$dir/xui-factor" ] \
+    || die "unexpected XuiFactor package layout"
+  bundled="$(tr -d '[:space:]v' < "$dir/VERSION" 2>/dev/null || true)"
+  [ "$bundled" = "$FACTOR_VERSION" ] || die "expected XuiFactor $FACTOR_VERSION, found '${bundled:-unknown}'"
+
+  # Snapshot the complete engine footprint before the official installer is allowed to touch it.
+  if [ -x "$BIN_DIR/xui-factor" ]; then cp -a "$BIN_DIR/xui-factor" "$tmp_pkg/old-xui-factor"; had_binary=1; fi
+  if [ -d "$ROOT/usr/local/share/xui-factor" ]; then cp -a "$ROOT/usr/local/share/xui-factor" "$tmp_pkg/old-share"; had_share=1; fi
+  if [ -f "$SYSTEMD_DIR/xui-factor.service" ]; then cp -a "$SYSTEMD_DIR/xui-factor.service" "$tmp_pkg/old-unit"; had_unit=1; fi
+  if [ -d "$SRC_STASH" ]; then cp -a "$SRC_STASH" "$tmp_pkg/old-stash"; had_stash=1; fi
+  if [ -f "$FACTOR_CONFIG" ]; then cp -a "$FACTOR_CONFIG" "$tmp_pkg/old-config.json"; had_config=1; fi
+  if factor_service_active; then was_active=1; fi
+  if factor_service_enabled; then was_enabled=1; fi
+  [ "$had_unit" = 1 ] && use_update_script=1
+
+  info "Installing verified XuiFactor $FACTOR_VERSION ($(basename "$pkg"))"
+  rm -rf "$SRC_STASH"; mkdir -p "$SRC_STASH"; cp -a "$dir" "$SRC_STASH/"
+  install_rc=0
+  if [ "$use_update_script" = 1 ]; then
+    # Do not change enablement. Restart only if the service was active before.
+    if [ "$was_active" = 1 ]; then
+      (cd "$dir" && sh scripts/update.sh --no-enable) || install_rc=$?
+    else
+      (cd "$dir" && sh scripts/update.sh --no-enable --no-restart) || install_rc=$?
+    fi
+  else
+    (cd "$dir" && sh scripts/install.sh) || install_rc=$?
+  fi
+
+  # Validate the installed binary, preserved config, doctor and live service.
+  if [ "$install_rc" -eq 0 ]; then
+    installed="$("$BIN_DIR/xui-factor" version 2>/dev/null | sed -n '1{s/^XuiFactor[[:space:]]\+//;p;}' || true)"
+    version_at_least "$installed" "$FACTOR_VERSION" || install_rc=1
+    [ -s "$FACTOR_CONFIG" ] || install_rc=1
+    if [ "$install_rc" -eq 0 ] && [ -z "$ROOT" ]; then
+      python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if isinstance(d,dict) else 1)' "$FACTOR_CONFIG" >/dev/null 2>&1 || install_rc=1
+      "$BIN_DIR/xui-factor" --config "$FACTOR_CONFIG" doctor >/dev/null 2>&1 || install_rc=1
+      if [ -f "$SYSTEMD_DIR/xui-factor.service" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        if [ "$had_unit" = 1 ] && [ "$was_active" = 1 ]; then factor_service_active || install_rc=1
+        elif [ "$had_unit" = 0 ]; then factor_service_active || install_rc=1
+        else ! factor_service_active || install_rc=1
+        fi
+      fi
+    fi
+  fi
+  if [ "$install_rc" -ne 0 ]; then
+    warn "XuiFactor installation or health validation failed; restoring the previous engine and config"
+    restore_factor_snapshot "$tmp_pkg" "$had_binary" "$had_share" "$had_unit" "$had_stash" "$had_config" "$was_active" "$was_enabled"
+    return 1
+  fi
+
+  info "XuiFactor $installed is ready"
 }
 
 install_panel() {

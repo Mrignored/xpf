@@ -4,6 +4,11 @@ window.XFP_EN = {
   'ضریب اینباند': 'Inbound factor',
   'اختصاصی (روی ضریب دیگر)': 'Custom (on top of another factor)',
   'اختصاصی (بدون پوشش فعال)': 'Custom (no active coverage)',
+  'چند ضریب روی نودها': 'Multiple factors across nodes',
+  'چندگانه': 'Multiple',
+  'این گزینه فقط روی سروری که خودش Node است قابل فعال‌سازی است.': 'This option can only be enabled on a server that is itself a Node.',
+  'تنظیم ضریب Node فقط روی سرور Node قابل تغییر است.': 'Node factoring can only be changed on a Node server.',
+  'در ساختار Master/Node فاکتور را فقط روی Master نصب و اجرا کنید. این گزینه فقط برای سناریوی خاصی است که پنل فعلی خودش Node باشد؛ فعال‌سازی آن روی Master باعث دوبار محاسبه شدن ترافیک می‌شود.': 'In a Master/Node setup, install and run the factor on the Master only. This option is only for the special case where this panel is itself a Node; enabling it on the Master would double-count traffic.',
   'مستثنی از ضریب': 'Excluded from factors',
   'فعال‌سازی قانون': 'Rule enabled',
   'غیرفعال‌سازی قانون': 'Rule disabled',
@@ -274,5 +279,4 @@ window.XFP_EN = {
   'ضریب روی نود غیرفعال شود؟': 'Disable the factor on this node?',
   'ذخیره شد.': 'Saved.',
   'ضریب روی نودها': 'Factor on nodes',
-  'اگر 3x-ui شما نود دارد، ضریب را فقط روی سرور اصلی نصب کنید تا ترافیک نودها یک بار ضرب شود. روی پنلی که نود است، ضریب به\u200cصورت پیش\u200cفرض اعمال نمی\u200cشود؛ با این سوئیچ می\u200cتوانید آن را فعال یا غیرفعال کنید.': 'If your 3x-ui has nodes, install the factor on the master only so node traffic is multiplied once. On a panel that is a node the factor is not applied by default; this switch turns it on or off.',
 };
