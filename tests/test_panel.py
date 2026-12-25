@@ -416,6 +416,113 @@ class PanelTest(unittest.TestCase):
         _, inb = self.c.get("/api/clients?inbound_id=1")
         self.assertEqual([i["email"] for i in inb["items"]], ["user2", "user3", "user1"])
 
+    def test_factor_storage_status_reports_config_and_sqlite_metrics(self):
+        status, data = self.c.get("/api/factor/storage?metrics=1")
+        self.assertEqual(status, 200, data)
+        self.assertIn(data["poll_interval"], ("5s", "10s", "15s", "30s"))
+        self.assertIn(data["audit_retention"], ("6h", "12h", "24h", "3d", "7d", "30d"))
+        self.assertIn("db_total_bytes", data)
+        self.assertIn("events_total", data)
+        self.assertIn("traffic_applied_events", data)
+        self.assertTrue(data["metrics_available"])
+
+    def test_factor_storage_settings_preserve_database_and_restart_service(self):
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        original_status = self.mgr.service_status
+        original_systemctl = self.mgr._systemctl
+        restarts = []
+        self.mgr.service_status = lambda: {"active": "active", "enabled": "enabled", "installed": True}
+        self.mgr._systemctl = lambda *args, **kwargs: (restarts.append(args) or core.Result(0, "", ""))
+        try:
+            status, body = self.c.post("/api/factor/storage", {"poll_interval": "15s", "audit_retention": "24h"})
+            self.assertEqual(status, 200, body)
+            with open(FACTOR_CFG, encoding="utf-8") as fh:
+                updated = json.load(fh)
+            self.assertEqual(updated["poll_interval"], "15s")
+            self.assertEqual(updated["audit_retention"], "24h")
+            self.assertIs(updated["auto_cleanup"], True)
+            self.assertEqual(updated["database_path"], DB)
+            self.assertEqual(updated["database_backend"], "sqlite")
+            self.assertTrue(body["restarted"])
+            self.assertIn(("restart", settings.FACTOR_SERVICE), restarts)
+        finally:
+            self.mgr._write_config(FACTOR_CFG, original)
+            self.mgr.reader.invalidate()
+            self.mgr.service_status = original_status
+            self.mgr._systemctl = original_systemctl
+
+    def test_audit_retention_prunes_old_events_without_changing_3xui_counters(self):
+        self.mgr.cli_strict("enable", "--email", "user1", "--inbound-id", "1", "--factor", "1.5")
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        try:
+            tuned = dict(original, poll_interval="15s", audit_retention="24h", auto_cleanup=True)
+            self.mgr._write_config(FACTOR_CFG, tuned)
+            now = int(__import__('time').time())
+            db = sqlite3.connect(DB)
+            db.execute(
+                "INSERT INTO xui_factor_events(rule_id,event_type,message,created_at) VALUES(NULL,'traffic_applied','old retention event',?)",
+                (now - 3 * 86400,),
+            )
+            db.execute(
+                "INSERT INTO xui_factor_events(rule_id,event_type,message,created_at) VALUES(NULL,'traffic_applied','recent retention event',?)",
+                (now - 3600,),
+            )
+            counters_before = db.execute("SELECT up,down FROM client_traffics WHERE email='user1'").fetchone()
+            db.commit(); db.close()
+
+            cleaned = self.mgr.cli("cleanup", timeout=60)
+            self.assertTrue(cleaned.ok, cleaned.err or cleaned.out)
+            db = sqlite3.connect(DB)
+            messages = [row[0] for row in db.execute(
+                "SELECT message FROM xui_factor_events WHERE message LIKE '%retention event'"
+            )]
+            counters_after = db.execute("SELECT up,down FROM client_traffics WHERE email='user1'").fetchone()
+            self.assertEqual(messages, ["recent retention event"])
+            self.assertEqual(counters_after, counters_before)
+            db.close()
+
+            vacuum = self.mgr.cli("cleanup", "--vacuum", timeout=60)
+            self.assertTrue(vacuum.ok, vacuum.err or vacuum.out)
+            db = sqlite3.connect(DB)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("SELECT up,down FROM client_traffics WHERE email='user1'").fetchone(), counters_before)
+            db.close()
+        finally:
+            self.mgr._write_config(FACTOR_CFG, original)
+            self.mgr.reader.invalidate()
+
+    def test_factor_storage_settings_reject_invalid_values_without_writing(self):
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        status, body = self.c.post("/api/factor/storage", {"poll_interval": "1s", "audit_retention": "999d"})
+        self.assertEqual(status, 400, body)
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), original)
+
+    def test_factor_storage_settings_roll_back_when_restart_fails(self):
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        original_status = self.mgr.service_status
+        original_systemctl = self.mgr._systemctl
+        attempts = []
+        self.mgr.service_status = lambda: {"active": "active", "enabled": "enabled", "installed": True}
+        def fail_restart(*args, **kwargs):
+            attempts.append(args)
+            return core.Result(1, "", "simulated restart failure")
+        self.mgr._systemctl = fail_restart
+        try:
+            status, body = self.c.post("/api/factor/storage", {"poll_interval": "15s", "audit_retention": "24h"})
+            self.assertEqual(status, 500, body)
+            with open(FACTOR_CFG, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), original)
+            self.assertEqual(len(attempts), 2)  # failed new config restart + rollback restart
+        finally:
+            self.mgr.service_status = original_status
+            self.mgr._systemctl = original_systemctl
+            self.mgr.reader.invalidate()
+
     def test_optional_fonts_are_served_safely(self):
         status, body, resp = self.c.call("GET", "/fonts.css")
         self.assertEqual(status, 200)

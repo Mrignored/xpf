@@ -136,6 +136,9 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   assert.ok(text(main()).includes('فعال‌سازی قانون') || text(main()).includes('ثبت ضریب اختصاصی'), 'events listed');
   await go('maintenance');
   assert.ok(text(main()).includes('حذف کامل فاکتور از دیتابیس') && text(main()).includes('حذف فقط پنل وب'), 'purge and uninstall options');
+  assert.ok(text(main()).includes('کنترل رشد دیتابیس فاکتور'), 'factor storage controls visible');
+  assert.ok(text(main()).includes('تازه‌سازی آمار دیتابیس') && text(main()).includes('ذخیره تنظیمات نگهداری'), 'factor storage actions visible');
+  assert.ok(all(main(), (e) => e.tagName === 'SELECT').length >= 2, 'poll and audit retention selectors visible');
   await click(byText(main(), 'button', 'حذف فقط پنل وب')[0]); await tick(200);
   assert.ok(text(doc.body).includes('DELETE'), 'uninstall asks for confirmation');
   await modalBtn('انصراف');

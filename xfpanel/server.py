@@ -88,6 +88,8 @@ class Api:
             ("POST", "/api/actions/cleanup"): lambda q, b: {"output": self.m.cleanup(bool(b.get("dry_run", True)))},
             ("GET", "/api/node"): lambda q, b: self.m.node_info(),
             ("POST", "/api/actions/node-factor"): lambda q, b: self.m.set_node_factoring(b.get("enabled")),
+            ("GET", "/api/factor/storage"): lambda q, b: self.m.factor_storage_status(q.get("metrics") == "1"),
+            ("POST", "/api/factor/storage"): lambda q, b: self.m.set_factor_storage_settings(b),
             ("POST", "/api/actions/doctor"): lambda q, b: {"output": self.m.doctor()},
             ("POST", "/api/account"): self.account,
             ("POST", "/api/actions/uninstall"): self.uninstall,

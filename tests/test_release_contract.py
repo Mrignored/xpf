@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReleaseContractTests(unittest.TestCase):
-    def test_panel_version_is_153(self):
+    def test_panel_version_is_154(self):
         source = (ROOT / "xfpanel" / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn('__version__ = "1.5.3"', source)
+        self.assertIn('__version__ = "1.5.4"', source)
 
     def test_installer_pins_factor_070_and_official_checksums(self):
         source = (ROOT / "install.sh").read_text(encoding="utf-8")

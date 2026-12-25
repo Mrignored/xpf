@@ -1201,6 +1201,110 @@ class Manager:
         info.update({"changed": changed, "restarted": restarted})
         return info
 
+    # -- factor storage and audit retention
+    STORAGE_POLL_INTERVALS = ("5s", "10s", "15s", "30s")
+    STORAGE_AUDIT_RETENTIONS = ("6h", "12h", "24h", "3d", "7d", "30d")
+
+    def factor_storage_status(self, include_metrics: bool = False) -> Dict[str, Any]:
+        """Return current engine settings and cheap file sizes; scan audit rows only on request."""
+        cfg = _factor_config()
+        result: Dict[str, Any] = {
+            "poll_interval": str(cfg.get("poll_interval", "5s")),
+            "audit_retention": str(cfg.get("audit_retention", "30d")),
+            "auto_cleanup": bool(cfg.get("auto_cleanup", False)),
+            "db_main_bytes": 0,
+            "db_wal_bytes": 0,
+            "db_shm_bytes": 0,
+            "db_total_bytes": 0,
+            "events_total": 0,
+            "traffic_applied_events": 0,
+            "events_bytes": None,
+            "oldest_event": None,
+            "newest_event": None,
+            "metrics_available": False,
+        }
+        if detect_backend() != "sqlite":
+            return result
+        path = database_path()
+        for suffix, key in (("", "db_main_bytes"), ("-wal", "db_wal_bytes"), ("-shm", "db_shm_bytes")):
+            try:
+                result[key] = os.path.getsize(path + suffix)
+            except OSError:
+                result[key] = 0
+        result["db_total_bytes"] = sum(result[k] for k in ("db_main_bytes", "db_wal_bytes", "db_shm_bytes"))
+        if not include_metrics:
+            return result
+        conn = connect_ro()
+        try:
+            conn.execute("PRAGMA busy_timeout = 3000")
+            if "xui_factor_events" in table_names(conn):
+                row = conn.execute(
+                    "SELECT COUNT(*), "
+                    "COALESCE(SUM(CASE WHEN event_type='traffic_applied' THEN 1 ELSE 0 END),0), "
+                    "MIN(created_at), MAX(created_at) FROM xui_factor_events"
+                ).fetchone()
+                result["events_total"] = int(row[0] or 0)
+                result["traffic_applied_events"] = int(row[1] or 0)
+                result["oldest_event"] = int(row[2]) if row[2] is not None else None
+                result["newest_event"] = int(row[3]) if row[3] is not None else None
+                try:
+                    size = conn.execute(
+                        "SELECT COALESCE(SUM(pgsize),0) FROM dbstat WHERE name='xui_factor_events'"
+                    ).fetchone()[0]
+                    result["events_bytes"] = int(size or 0)
+                except sqlite3.Error:
+                    result["events_bytes"] = None
+            result["metrics_available"] = True
+        except sqlite3.Error as exc:
+            raise FactorError(tr("خواندن آمار حجم دیتابیس ناموفق بود: {}", exc), 503)
+        finally:
+            conn.close()
+        return result
+
+    def set_factor_storage_settings(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Safely tune polling and audit retention without touching factor rules or traffic counters."""
+        poll = body.get("poll_interval") if isinstance(body, dict) else None
+        retention = body.get("audit_retention") if isinstance(body, dict) else None
+        if poll not in self.STORAGE_POLL_INTERVALS:
+            raise FactorError(tr("فاصله بررسی نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید."))
+        if retention not in self.STORAGE_AUDIT_RETENTIONS:
+            raise FactorError(tr("مدت نگهداری رویداد نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید."))
+        path = settings.FACTOR_CONFIG_PATH
+        with self._lock:
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    previous = json.load(fh)
+            except OSError:
+                raise FactorError(tr("فایل تنظیمات فاکتور پیدا نشد: {}", path), 500)
+            except ValueError:
+                raise FactorError(tr("فایل تنظیمات فاکتور خراب است: {}", path), 500)
+            if not isinstance(previous, dict):
+                raise FactorError(tr("فایل تنظیمات فاکتور خراب است: {}", path), 500)
+            updated = dict(previous)
+            updated["poll_interval"] = poll
+            updated["audit_retention"] = retention
+            # Cleanup must stay enabled for bounded metadata retention.
+            updated["auto_cleanup"] = True
+            changed = updated != previous
+            restarted = False
+            if changed:
+                self._write_config(path, updated)
+                if self.service_status().get("active") == "active":
+                    restart = self._systemctl("restart", settings.FACTOR_SERVICE)
+                    if not restart.ok:
+                        # Restore the exact previous config and try to resume its service.
+                        self._write_config(path, previous)
+                        rollback = self._systemctl("restart", settings.FACTOR_SERVICE)
+                        detail = (restart.err or restart.out or "systemctl restart failed").strip()
+                        if not rollback.ok:
+                            detail += "; rollback restart also failed"
+                        raise FactorError(tr("اعمال تنظیمات ناموفق بود؛ تنظیمات قبلی بازیابی شد: {}", detail), 500)
+                    restarted = True
+            self.reader.invalidate()
+        info = self.factor_storage_status()
+        info.update({"changed": changed, "restarted": restarted})
+        return info
+
     @staticmethod
     def _write_config(path: str, data: Dict[str, Any]) -> None:
         """Atomic rewrite that keeps the owner and the strict file mode (the config can hold a DB password)."""

@@ -81,4 +81,8 @@ EN = {
     'فایل تنظیمات فاکتور خراب است: {}': 'The factor config file is damaged: {}',
     'نوشتن فایل تنظیمات ناموفق بود: {}': 'Writing the config file failed: {}',
     'فعال‌سازی ضریب روی پنل اصلی مجاز نیست؛ در ساختار Master/Node فاکتور فقط روی Master اجرا شود.': 'Enabling node-side factoring is forbidden on the Master; in a Master/Node setup, run the factor on the Master only.',
+    "خواندن آمار حجم دیتابیس ناموفق بود: {}": "Could not read database size statistics: {}",
+    "فاصله بررسی نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید.": "Invalid polling interval; choose one of the allowed values.",
+    "مدت نگهداری رویداد نامعتبر است؛ یکی از گزینه‌های مجاز را انتخاب کنید.": "Invalid audit retention; choose one of the allowed values.",
+    "اعمال تنظیمات ناموفق بود؛ تنظیمات قبلی بازیابی شد: {}": "Could not apply settings; the previous configuration was restored: {}",
 }

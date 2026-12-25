@@ -691,6 +691,49 @@
     };
     nodeBtnOn.onclick = setNode(true); nodeBtnOff.onclick = setNode(false);
     api('GET', '/api/node').then(paintNode).catch((e) => { nodeStatus.textContent = e.message || ''; });
+
+    const pollSelect = h('select', { class: 'ltr' });
+    [['5s', '5s'], ['10s', '10s'], ['15s', '15s (' + t('پیشنهادی') + ')'], ['30s', '30s']].forEach(([v, label]) => pollSelect.append(h('option', { value: v }, label)));
+    const retentionSelect = h('select', { class: 'ltr' });
+    [['6h', '6h'], ['12h', '12h'], ['24h', '24h (' + t('پیشنهادی') + ')'], ['3d', '3d'], ['7d', '7d'], ['30d', '30d']].forEach(([v, label]) => retentionSelect.append(h('option', { value: v }, label)));
+    const storageSummary = h('pre', { class: 'muted' }, t('برای مشاهده آمار، تازه‌سازی را بزنید.'));
+    const storageRefresh = h('button', { class: 'btn' }, t('تازه‌سازی آمار دیتابیس'));
+    const storageSave = h('button', { class: 'btn primary' }, t('ذخیره تنظیمات نگهداری'));
+    const storageField = (label, control) => h('div', { class: 'field', style: 'flex:1;min-width:180px' }, h('label', {}, label), control);
+    const storageCard = h('div', { class: 'card' },
+      h('h2', {}, t('کنترل رشد دیتابیس فاکتور')),
+      h('p', {}, t('هر بار اعمال ترافیک می‌تواند یک رویداد audit ثبت کند. فاصله Poll بیشتر، تعداد رویدادها را کاهش می‌دهد؛ نگهداری 24 ساعته، آمار 24 ساعت اخیر را حفظ می‌کند. پاکسازی فقط رویدادهای قدیمی را حذف می‌کند و شمارنده‌های مصرف 3x-ui را تغییر نمی‌دهد.')),
+      h('div', { class: 'row' }, storageField(t('فاصله بررسی ترافیک'), pollSelect), storageField(t('مدت نگهداری رویدادها'), retentionSelect)),
+      h('p', { class: 'muted' }, t('پاکسازی خودکار باید روشن بماند. ذخیره تنظیمات در صورت فعال بودن سرویس، آن را یک‌بار Restart می‌کند؛ ضریب‌ها و شمارنده‌ها تغییر نمی‌کنند.')),
+      h('div', { class: 'row' }, [storageSave, storageRefresh]), storageSummary);
+    const refreshStorage = async (withMetrics = false) => {
+      try {
+        const r = await api('GET', '/api/factor/storage' + (withMetrics ? '?metrics=1' : ''));
+        pollSelect.value = r.poll_interval;
+        retentionSelect.value = r.audit_retention;
+        storageSummary.textContent = [
+          t('حجم دیتابیس و فایل‌های جانبی: ') + bytes(r.db_total_bytes),
+          t('پاکسازی خودکار: ') + (r.auto_cleanup ? t('فعال') : t('غیرفعال')),
+          ...(r.metrics_available ? [
+            t('حجم جدول رویدادها: ') + (r.events_bytes === null ? t('نامشخص') : bytes(r.events_bytes)),
+            t('کل رویدادها: ') + num(r.events_total),
+            t('رویدادهای traffic_applied: ') + num(r.traffic_applied_events),
+            t('قدیمی‌ترین رویداد: ') + when(r.oldest_event),
+          ] : [t('برای شمارش رویدادها، دکمه تازه‌سازی آمار را بزنید.')]),
+        ].join('\n');
+      } catch (e) { storageSummary.textContent = e.message || String(e); }
+    };
+    storageRefresh.onclick = () => refreshStorage(true);
+    storageSave.onclick = async () => {
+      if (!await confirmBox(t('تنظیمات جدید ذخیره شود؟ اگر سرویس فاکتور فعال باشد چند لحظه Restart می‌شود. ضریب‌ها و آمار مصرف صفر نمی‌شوند.'), { ok: t('ذخیره و Restart') })) return;
+      try {
+        await api('POST', '/api/factor/storage', { poll_interval: pollSelect.value, audit_retention: retentionSelect.value });
+        toast(t('تنظیمات نگهداری ذخیره شد.'), 'ok');
+        await refreshStorage();
+      } catch (e) { fail(e); }
+    };
+    refreshStorage(false);
+
     main.append(h('h1', {}, t('نگهداری و حذف')),
       card(t('فعال / غیرفعال‌سازی کلی فاکتور'), t('غیرفعال‌سازی: همه ضریب‌ها متوقف (pause) و سرویس خاموش می‌شود؛ ضریب‌ها در دیتابیس می‌مانند. فعال‌سازی: سرویس روشن و ضریب‌ها از مصرف فعلی ادامه پیدا می‌کنند.'), [
         h('button', { class: 'btn', onclick: async () => { if (await confirmBox(t('فاکتور به‌طور کامل غیرفعال شود؟'), { danger: true, ok: t('غیرفعال‌سازی') })) act(t('غیرفعال‌سازی'), '/api/actions/disable')(); } }, t('غیرفعال‌سازی کامل فاکتور')),
@@ -698,6 +741,7 @@
       h('div', { class: 'card' }, h('h2', {}, t('ضریب روی نودها')),
         h('p', {}, t('در ساختار Master/Node فاکتور را فقط روی Master نصب و اجرا کنید. این گزینه فقط برای سناریوی خاصی است که پنل فعلی خودش Node باشد؛ فعال‌سازی آن روی Master باعث دوبار محاسبه شدن ترافیک می‌شود.')),
         nodeStatus, h('div', { class: 'row' }, [nodeBtnOn, nodeBtnOff])),
+      storageCard,
       card(t('پاکسازی همه ضریب‌ها'), t('همه ضریب‌های اینباند، کلاینت و سراسری حذف می‌شود. سرویس روشن می‌ماند و می‌توانید دوباره ضریب ثبت کنید.'), [
         h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox(t('همه ضریب‌ها پاک شود؟ این کار قابل بازگشت نیست.'), { danger: true, ok: t('پاکسازی') })) act(t('پاکسازی ضریب‌ها'), '/api/actions/clear-all')(); } }, t('پاکسازی کل ضریب‌ها'))]),
       card(t('پاکسازی رویدادهای تکراری'), t('رویدادهای «ثبت خودکار ردشد» (ناشی از ضریب‌های هم‌پوشان) حذف می‌شوند؛ ضریب‌ها و ترافیک دست نمی‌خورند.'), [

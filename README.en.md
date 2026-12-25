@@ -1,3 +1,10 @@
+## v1.5.4 changes
+
+* New Maintenance storage card reports SQLite database/WAL size, total audit events, and `traffic_applied` count.
+* Poll interval and audit retention can be changed from the dashboard using validated choices, atomic config writes, and preservation of unrelated SQLite settings.
+* If the factor service is active, settings are applied by restarting it; on restart failure the previous config is restored.
+* Starting point for around 300 clients: `poll_interval=15s`, `audit_retention=24h`, `auto_cleanup=true`. Twenty-four-hour retention preserves complete last-24-hour traffic-impact metrics.
+
 ## v1.5.3 changes
 
 * Sets XuiFactor `0.7.0` as the minimum engine baseline for Master/Node traffic attribution; already-installed newer engines are preserved and never downgraded.
@@ -63,13 +70,15 @@ Copy the new files into the repo, then `bash tools/release.sh 1.2.0 "note"` (bum
 
 ## Safe 3x-ui migration (Master + SQLite)
 
+**For a normal XPF 1.5.3 to 1.5.4 update:** do not run `clear-all` or `purge`, and do not reinstall the engine unnecessarily. Take a full backup and update from the dashboard; existing factor rules, overrides and traffic counters are preserved. The purge flow below is only for a separate 3x-ui migration where you intentionally want to recreate every factor from scratch.
+
 If you plan to upgrade 3x-ui and recreate factor rules from scratch:
 
 1. First create a full database backup with `sudo xfp backup --full` and keep the printed path. The smaller safety backup created by `xfp purge` is not a substitute for a full DB backup.
 2. Run `sudo xfp clear-all` first. It performs a final `tick` and removes all existing rules/scopes/overrides.
 3. Then run `sudo xfp purge`; it stops/disables the service and drops only `xui_factor_*` tables.
 4. `purge` does not reset 3x-ui's own `client_traffics` counters or subtract extra bytes previously applied. Client traffic counters and history remain intact.
-5. Upgrade 3x-ui and let its database migrations finish. Then update XPF to `1.5.3` from the dashboard. Because `xfp purge` removed the old unit, the installer recreates the service with verified engine `0.7.0`; the existing engine config is preserved.
+5. Upgrade 3x-ui and let its database migrations finish. Then update XPF to `1.5.4` from the dashboard. Because `xfp purge` removed the old unit, the installer recreates the service with verified engine `0.7.0`; the existing engine config is preserved.
 6. Verify with `sudo xfp doctor`, `sudo xfp node-factor status`, `sudo xui-factor --config /etc/xui-factor/config.json report`, and `sudo xui-factor --config /etc/xui-factor/config.json reconcile --dry-run`. On the Master, `factor_on_managed_node` must remain off.
 7. The optional XuiFactor `factor shim` is off by default; do not enable it for a Master/Node setup.
 8. Test one client with a factor on a local inbound and one on a node inbound. Recreate production factors only after traffic and reports look correct.
@@ -101,4 +110,4 @@ This bundle includes the full XPF source, tests, GitHub workflows, and the verif
 bash tools/build-full-bundle.sh
 ```
 
-The default output is `dist/xpf-v1.5.3-full-source.zip`. The builder verifies the bundled AMD64 archive and its contents. If an ARM64 archive is also placed in `vendor/`, it verifies and includes that too; otherwise the installer fetches the official ARM64 asset online and verifies its pinned SHA-256. No 0.6.0 engine archive is included in the release bundle.
+The default output is `dist/xpf-v1.5.4-full-source.zip`. The builder verifies the bundled AMD64 archive and its contents. If an ARM64 archive is also placed in `vendor/`, it verifies and includes that too; otherwise the installer fetches the official ARM64 asset online and verifies its pinned SHA-256. No 0.6.0 engine archive is included in the release bundle.

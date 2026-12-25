@@ -1,74 +1,84 @@
-# انتشار XPF 1.5.3 روی GitHub و ارتقا روی سرور (Windows + Ubuntu)
+# انتشار XPF 1.5.4 و کنترل رشد دیتابیس فاکتور
 
-این راهنما برای مخزن `Mrignored/xpf`، شاخه‌ی `main`، یک Master با SQLite و موتور رسمی XuiFactor `0.7.0` نوشته شده است.
+این راهنما برای مخزن `Mrignored/xpf`، شاخه‌ی `main`، سرور Master با SQLite، حدود ۳۰۰ کلاینت و موتور XuiFactor `0.7.0` نوشته شده است. فرض بر این است که روی سرور XPF `1.5.3` نصب است.
 
-## قبل از شروع
+## این به‌روزرسانی چه می‌کند؟
 
-- نسخه‌ی فعلی مخزن عمومی XPF برابر `1.5.2` بوده؛ بسته‌ی `1.5.3` یک نسخه‌ی اصلاح‌شده‌ی پیشنهادی است و تا وقتی مراحل GitHub را انجام نداده‌ای، روی مخزن یا سرورت منتشر نشده است.
-- این بسته آرشیو رسمی موتور `0.7.0` برای AMD64 را داخل `vendor/` دارد. Hash مورد انتظار: `c1b4a79e79790e475bffac9c289f596ac45620d3d1578b115a104561a2b0eab3`.
-- برای ARM64 فایل موتور داخل ZIP نیست؛ نصب‌کننده آن را از Release رسمی می‌گیرد و Hash ثابت را بررسی می‌کند، پس سرور ARM64 باید به GitHub دسترسی داشته باشد.
-- هیچ تضمین «بدون هیچ ایراد» برای محیط عملیاتی وجود ندارد. تست‌های این بسته با باینری واقعی 0.7.0 و دیتابیس آزمایشی انجام شده‌اند؛ تست نهایی روی نسخه‌ی واقعی دیتابیس و Nodeهای تو هنوز لازم است.
+- نسخه‌ی پنل را به `1.5.4` ارتقا می‌دهد.
+- در صفحه‌ی «نگهداری و حذف» کارت «کنترل رشد دیتابیس فاکتور» اضافه می‌کند.
+- فاصله‌ی Poll را از داشبورد روی `5s`، `10s`، `15s` یا `30s` تنظیم می‌کند.
+- مدت نگهداری رویدادهای Audit را از داشبورد روی `6h`، `12h`، `24h`، `3d`، `7d` یا `30d` تنظیم می‌کند.
+- `auto_cleanup` را روشن نگه می‌دارد.
+- اندازه‌ی دیتابیس، WAL/SHM، تعداد کل رویدادها و تعداد `traffic_applied` را در صورت درخواست دستی نمایش می‌دهد. شمارش رویدادها فقط با زدن دکمه‌ی «تازه‌سازی آمار دیتابیس» اجرا می‌شود تا باز کردن صفحه خودش اسکن سنگین ایجاد نکند.
+- تنظیمات SQLite، مسیر دیتابیس، Ruleها، Overrideها و شمارنده‌های اصلی 3x-ui را پاک یا صفر نمی‌کند.
+
+برای شروع روی سروری با حدود ۳۰۰ کلاینت، پیشنهاد اولیه `poll_interval=15s` و `audit_retention=24h` است. نگهداری ۲۴ ساعته، داده‌ی کافی برای شاخص «تأثیر ترافیک در ۲۴ ساعت اخیر» نگه می‌دارد. این تنظیمات رشد را محدود می‌کنند اما تضمین نمی‌کنند دیتابیس هیچ‌وقت بزرگ نشود؛ میزان رشد به تعداد کلاینت‌های فعال و میزان تغییر ترافیک در هر Poll بستگی دارد.
+
+**این نسخه را لازم نیست با `clear-all` یا `purge` نصب کنید.** این‌ها دستورهای حذف Rule/Metadata هستند و برای آپدیت معمولی از 1.5.3 به 1.5.4 لازم نیستند. اگر قبلاً پاک‌سازی کرده‌اید، مشکلی نیست؛ اگر Ruleهای فعالی دارید که می‌خواهید نگه دارید، آن‌ها را حذف نکنید.
+
+---
 
 ## بخش A — انتشار در GitHub از Windows
 
-### 1) از مخزن فعلی بکاپ بگیر
+### 1) آماده‌سازی مخزن
 
-در PowerShell:
+PowerShell را باز کنید:
 
 ```powershell
-cd $HOME\Desktop
-git clone --mirror https://github.com/Mrignored/xpf.git xpf-backup.git
+$Repo = "$HOME\Desktop\xpf"
+$Zip = "$HOME\Downloads\xpf-v1.5.4-full-source.zip"
+$Unpack = "$HOME\Downloads\xpf-v1.5.4-unpacked"
+$Source = "$Unpack\xpf-v1.5.4"
+
+Test-Path "$Repo\.git"
+Test-Path $Zip
 ```
 
-اگر مخزن را از قبل Clone کرده‌ای، لازم نیست دوباره Clone کنی؛ قبل از ادامه مطمئن شو تغییر محلیِ لازم‌داری‌ات Commit شده و `git status --short` خالی است.
-
-### 2) مخزن اصلی را آماده کن
-
-اگر هنوز Clone نداری:
+هر دو باید `True` باشند. سپس:
 
 ```powershell
-cd $HOME\Desktop
-git clone https://github.com/Mrignored/xpf.git xpf
-```
-
-سپس:
-
-```powershell
-cd $HOME\Desktop\xpf
-git fetch origin
-git switch main
-git pull --ff-only origin main
+Set-Location $Repo
 git status --short
 ```
 
-دستور آخر باید خروجی خالی بدهد. اگر فایل تغییریافته نشان داد، اول آن را بررسی و Commit یا جداگانه Backup کن؛ مرحله‌ی کپی بعدی فایل‌های محلیِ موجود را جایگزین می‌کند.
+خروجی `git status --short` باید خالی باشد. اگر تغییر محلی نشان داد، قبل از ادامه آن را بررسی و ذخیره کنید؛ فایل‌های بسته‌ی جدید جایگزین فایل‌های مخزن می‌شوند.
 
-### 3) ZIP کامل را Extract کن
+### 2) بررسی Hash و استخراج ZIP
 
-فرض می‌کنیم فایل را در Downloads ذخیره کرده‌ای:
+Hash مورد انتظار ZIP را با مقدار داخل فایل `.sha256` همراه ZIP تطبیق دهید. سپس:
 
 ```powershell
-$Zip = "$HOME\Downloads\xpf-v1.5.3-full-source.zip"
-$Unpack = "$HOME\Downloads\xpf-v1.5.3-unpacked"
+$HashFile = "$Zip.sha256"
+$ExpectedHash = (Get-Content $HashFile -Raw).Trim().Split()[0].ToLower()
+$ActualHash = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
+if ($ActualHash -ne $ExpectedHash) { throw "ZIP SHA256 mismatch" }
+
 Remove-Item $Unpack -Recurse -Force -ErrorAction SilentlyContinue
 Expand-Archive -Path $Zip -DestinationPath $Unpack -Force
-$Source = Join-Path $Unpack "xpf-v1.5.3"
-$Repo = "$HOME\Desktop\xpf"
+
+$Required = @(
+  "install.sh",
+  "xfpanel\__init__.py",
+  "tests\test_panel.py",
+  "vendor\xui-factor_v0.7.0_linux_amd64.tar.gz",
+  ".github\workflows\release.yml"
+)
+foreach ($File in $Required) {
+  if (!(Test-Path (Join-Path $Source $File))) { throw "Missing file: $File" }
+}
 ```
 
-مطمئن شو فایل اصلی وجود دارد:
+### 3) به‌روزرسانی Clone محلی
 
 ```powershell
-Test-Path "$Source\install.sh"
-Test-Path "$Source\vendor\xui-factor_v0.7.0_linux_amd64.tar.gz"
-Test-Path "$Source\.github\workflows\release.yml"
+Set-Location $Repo
+git fetch origin
+git switch main
+git pull --ff-only origin main
+if (!(git branch --list "backup/pre-v1.5.4")) { git branch backup/pre-v1.5.4 }
 ```
 
-هر سه باید `True` باشند.
-
-### 4) فایل‌های نسخه‌ی جدید را روی Clone کپی کن
-
-این مرحله تمام محتوای مخزن را با نسخه‌ی جدید هماهنگ می‌کند، فایل‌های قدیمیِ حذف‌شده را نیز حذف می‌کند و پوشه‌ی `.git` را نگه می‌دارد:
+### 4) کپی سورس جدید روی Clone
 
 ```powershell
 robocopy $Source $Repo /MIR /XD "$Repo\.git" /XF *.pyc
@@ -76,127 +86,148 @@ if ($LASTEXITCODE -ge 8) { throw "Robocopy failed with exit code $LASTEXITCODE" 
 Set-Location $Repo
 ```
 
-### 5) نسخه و موتور را کنترل کن
+### 5) کنترل نسخه و موتور
 
 ```powershell
 Select-String -Path .\xfpanel\__init__.py -Pattern '__version__'
 (Get-FileHash .\vendor\xui-factor_v0.7.0_linux_amd64.tar.gz -Algorithm SHA256).Hash.ToLower()
+git diff --check
+git status --short
+git diff --stat
 ```
 
-نسخه باید `1.5.3` و Hash باید دقیقاً این مقدار باشد:
+نسخه باید `1.5.4` و Hash موتور باید این باشد:
 
 ```text
 c1b4a79e79790e475bffac9c289f596ac45620d3d1578b115a104561a2b0eab3
 ```
 
-### 6) تغییرات را Commit و Push کن
+### 6) Commit و Push
 
 ```powershell
-git status --short
 git add -A
 git diff --cached --stat
-git commit -m "v1.5.3: XuiFactor 0.7.0 Master Node support"
+git commit -m "v1.5.4: factor database retention controls"
 git push origin main
 ```
 
-قبل از Commit، در `git diff --cached --stat` باید پوشه‌های `.github`، `tests`، `tools`، `xfpanel` و `vendor` را ببینی. اگر `vendor/xui-factor_v0.7.0_linux_amd64.tar.gz` در فهرست نیست، Push نکن.
+### 7) انتظار برای GitHub Actions
 
-### 7) نتیجه‌ی GitHub Actions را بررسی کن
+صفحه‌ی [Actions مخزن](https://github.com/Mrignored/xpf/actions) را باز کنید. Workflow با موتور واقعی 0.7.0 تست‌های Python، بررسی ترجمه‌ها و UI smoke را اجرا می‌کند. فقط در صورت موفقیت همه‌ی مراحل، تگ `v1.5.4` و Release به‌صورت خودکار ساخته می‌شود. تگ را دستی نسازید.
 
-- صفحه‌ی [Actions مخزن](https://github.com/Mrignored/xpf/actions) را باز کن.
-- Workflow باید تست‌های Python را با دانلود و تأیید Hash موتور رسمی `0.7.0`، بررسی ترجمه‌ها و UI smoke اجرا کند.
-- فقط وقتی تمام مراحل سبز شدند، Workflow به‌طور خودکار تگ `v1.5.3` و GitHub Release را می‌سازد.
-- تگ را دستی نساز و تا سبزشدن Actions روی سرور Update نزن.
-- اگر Actions خطا داد، Release ساخته نمی‌شود؛ خروجی همان Job را بررسی کن. اگر `v1.5.3` از قبل در بخش Releases یا Tags وجود دارد، قبل از Push باید نسخه را به `1.5.4` تغییر دهی؛ Workflow نسخه‌ی تکراری را جایگزین نمی‌کند.
+[مشاهده‌ی Releases](https://github.com/Mrignored/xpf/releases)
 
-لینک‌های کنترل:
-- [کد مخزن](https://github.com/Mrignored/xpf)
-- [Actions](https://github.com/Mrignored/xpf/actions)
-- [Releases](https://github.com/Mrignored/xpf/releases)
+---
 
-## بخش B — آماده‌سازی Master قبل از ارتقا
+## بخش B — ارتقا از داشبورد روی Master
 
-این بخش را روی **Master** اجرا کن، نه Nodeها.
+### 1) قبل از آپدیت بکاپ بگیرید
 
-### 1) بکاپ کامل بگیر
+روی Master اجرا کنید:
 
 ```bash
 sudo xfp backup --full
 ```
 
-مسیر چاپ‌شده را نگه دار و فایل را ترجیحاً خارج از همان VPS هم کپی کن. از دیتابیس SQLite نیز یک کپی مستقل داشته باش. این بکاپ را قبل از حذف Factor بررسی کن که واقعاً ایجاد شده و حجم غیرصفر دارد.
+مسیر چاپ‌شده را نگه دارید و وجود فایل و حجم غیرصفر آن را بررسی کنید. بهتر است فایل بکاپ را به کامپیوتر یا فضای خارج از VPS هم منتقل کنید.
 
-### 2) ضریب‌ها و متادیتای XuiFactor را پاک کن
+### 2) آپدیت داشبورد
 
-طبق برنامه‌ی خودت:
+1. مطمئن شوید GitHub Release `v1.5.4` ساخته شده و همه‌ی مراحل Actions سبز هستند.
+2. وارد داشبورد XPF روی Master شوید.
+3. «بررسی بروزرسانی» را بزنید.
+4. باید `v1.5.4` نمایش داده شود؛ گزینه‌ی «بروزرسانی به این نسخه» را اجرا کنید.
+5. بعد از برگشت پنل، نسخه‌ی آن باید `1.5.4` باشد.
+
+اگر مخزن آپدیت روی پنل تنظیم نشده، از SSH اجرا کنید:
 
 ```bash
-sudo xfp clear-all
-sudo xfp purge
+sudo xfp set-repo Mrignored/xpf
 ```
 
-`clear-all` ابتدا Tick نهایی می‌زند و Rule/Overrideهای فاکتور را پاک می‌کند. `purge` جدول‌های `xui_factor_*` را حذف و سرویس/Unit موتور را متوقف و حذف می‌کند. جداول و شمارنده‌های اصلی 3x-ui مثل `client_traffics` پاک یا صفر نمی‌شوند. بایت‌های اضافه‌ای که قبلاً در شمارنده‌ی 3x-ui ثبت شده‌اند نیز کسر نمی‌شوند؛ پاک‌سازی فاکتور مصرف قبلی را برنمی‌گرداند.
+سپس دوباره از داشبورد بررسی آپدیت را بزنید.
 
-پس از purge، پنل وب XPF باید همچنان قابل دسترسی باشد؛ فقط Engine service و metadata فاکتور پاک می‌شوند.
+**برای این آپدیت `sudo xfp clear-all` یا `sudo xfp purge` اجرا نکنید.** updater پنل را جایگزین می‌کند و موتور `0.7.0` و تنظیمات قبلی را در صورت هم‌نسخه بودن حفظ می‌کند. Ruleها و شمارنده‌های 3x-ui باید باقی بمانند.
 
-### 3) 3x-ui را ارتقا بده
-
-برای این تاریخ، آخرین نسخه‌ی پایدار 3x-ui برابر `v3.13.0` است؛ Dev build با نسخه‌ی پایدار یکی نیست. طبق روش رسمی نصب خودت، Master و Nodeهای مرتبط را با ترتیب امن ارتقا بده و صبر کن همه‌ی Migrationهای دیتابیس کامل شوند. تا وقتی وضعیت Nodeها و Xray پایدار نشده، XPF را دوباره فعال نکن.
-
-لینک: [3x-ui Releases](https://github.com/MHSanaei/3x-ui/releases)
-
-## بخش C — آپدیت XPF از داشبورد
-
-1. اول مطمئن شو GitHub Release `v1.5.3` ساخته شده و Actions سبز است.
-2. وارد داشبورد XPF روی Master شو.
-3. کنار نسخه‌ی پنل روی «بررسی بروزرسانی» بزن.
-4. باید `v1.5.3` دیده شود؛ «بروزرسانی به این نسخه» را اجرا کن.
-5. در این نصب، چون `xfp purge` سرویس قدیمی را حذف کرده، نصب‌کننده بسته‌ی AMD64 همراه Release را با SHA-256 بررسی می‌کند، موتور `0.7.0` را نصب می‌کند، فایل تنظیمات موجود `/etc/xui-factor/config.json` را حفظ می‌کند و Unit سرویس را ایجاد می‌کند.
-6. منتظر بمان صفحه‌ی پنل برگردد. اگر پنل بالا نیامد، از طریق SSH لاگ سرویس وب و `journalctl` را بررسی کن؛ دستورات تشخیصی در بخش بعد آمده است.
-
-## بخش D — بررسی سلامت قبل از ساخت دوباره‌ی ضریب‌ها
-
-روی Master:
+### 3) کنترل نسخه و سلامت موتور
 
 ```bash
-sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json version
+sudo /usr/local/bin/xui-factor version
 sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json doctor
 sudo xfp doctor
 sudo xfp node-factor status
-sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json report
-sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json reconcile --dry-run
 sudo systemctl status xui-factor --no-pager
 ```
 
-انتظارها:
-- نسخه‌ی موتور حداقل `0.7.0` باشد.
-- نقش پنل Master شناسایی شود.
-- `factor_on_managed_node` روی Master خاموش باشد.
-- `doctor` خطای ساختاری یا دیتابیس ندهد. چون بعد از `purge` جدول‌های `xui_factor_*` عمداً حذف شده‌اند، ممکن است تا قبل از ثبت اولین ضریب هشدار `metadata tables are missing` ببینی؛ اگر در پایان `doctor: OK` و کد خروجی صفر باشد، این هشدار در این مرحله طبیعی است.
-- `reconcile --dry-run` فقط پیش‌نمایش بدهد؛ خروجی را بخوان و دستور Reconcile واقعی را بدون نیاز اجرا نکن.
+در ساختار Master/Node، موتور فقط روی Master اجرا شود و `factor_on_managed_node` روی Master خاموش باشد. روی Node موتور دوم نصب نکنید.
 
-اگر `doctor` یا `reconcile --dry-run` خطا داد، هنوز ضریب اصلی ثبت نکن. خروجی کامل دستورات را نگه دار.
+---
 
-## بخش E — تست محدود و بازگرداندن ضریب‌ها
+## بخش C — تنظیم نگهداری از داشبورد
 
-1. یک کاربر آزمایشی انتخاب کن که روی Inbound محلی Master و یک یا دو Inbound نودی وجود دارد.
-2. ابتدا ضریب آزمایشی را فقط روی Inbound محلی بگذار و مصرف/گزارش را بررسی کن.
-3. سپس برای همان کاربر روی Inbound متعلق به Node دیگر ضریب جداگانه ثبت کن.
-4. در صفحه‌ی Clients باید وضعیت «چندگانه» و در Tooltip، Node/Inbound و ضریب‌ها دیده شود.
-5. حذف ضریب یک Node نباید قانون Node یا Master دیگر را حذف کند.
-6. پس از تأیید چند بازه‌ی Tick و تطبیق اعداد گزارش با شمارنده‌های 3x-ui، ضریب‌های اصلی را دوباره تعریف کن.
+در داشبورد XPF به صفحه‌ی «نگهداری و حذف» بروید. کارت «کنترل رشد دیتابیس فاکتور» اضافه شده است.
 
-روی Master گزینه‌ی Node-side factoring را روشن نکن و روی Nodeها موتور دوم نصب نکن. XuiFactor `0.7.0` در تست یکپارچه‌ی این پروژه به‌صورت Master، شمارنده‌ی محلی و شمارنده‌های per-Node را جداگانه آزمایش کرده است؛ تست واقعی روی VPS خودت همچنان معیار نهایی است.
+برای شروع با حدود ۳۰۰ کلاینت:
 
-## در صورت بروز مشکل
+| گزینه | مقدار پیشنهادی |
+|---|---:|
+| فاصله بررسی ترافیک (Poll) | `15s` |
+| مدت نگهداری Audit | `24h` |
+| پاکسازی خودکار | روشن |
 
-قبل از هر تغییر دستی، خروجی این‌ها را ذخیره کن:
+1. مقدار Poll را روی `15s` قرار دهید.
+2. مدت نگهداری را روی `24h` بگذارید.
+3. «ذخیره تنظیمات نگهداری» را بزنید و تأیید کنید. اگر سرویس فاکتور فعال باشد یک Restart کوتاه انجام می‌شود؛ Ruleها و شمارنده‌ها حذف یا صفر نمی‌شوند.
+4. برای مشاهده‌ی آمار، «تازه‌سازی آمار دیتابیس» را بزنید. اندازه‌ی DB/WAL و تعداد رویدادها نمایش داده می‌شود. شمارش سنگین فقط با همین دکمه انجام می‌شود.
+
+نگهداری `24h` برای حفظ شاخص ۲۴ ساعت اخیر پیشنهاد می‌شود. اگر حجم همچنان زیاد بود، می‌توانید `12h` یا `6h` انتخاب کنید؛ اما در آن صورت شاخص مصرف اضافه‌ی ۲۴ ساعته دیگر تاریخچه‌ی کامل ۲۴ ساعت را نخواهد داشت.
+
+---
+
+## بخش D — پاک‌سازی رویدادهای قدیمی و کاهش حجم فایل SQLite
+
+کاهش مدت نگهداری باعث می‌شود رویدادهای قدیمی در اجرای پاک‌سازی بعدی حذف شوند. برای اجرای پاک‌سازی دستی، ابتدا یک بکاپ کامل جدید بگیرید:
 
 ```bash
-sudo systemctl status xui-factor --no-pager
-sudo journalctl -u xui-factor -n 150 --no-pager
-sudo xfp doctor
-sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json doctor
+sudo xfp backup --full
 ```
 
-در صورت شکست نصب موتور، نصب‌کننده تلاش می‌کند فایل‌های قبلی، پیکربندی و وضعیت سرویس را Rollback کند. فایل بکاپ کامل SQLite را نگه دار و دیتابیس اصلی 3x-ui را دستی حذف یا صفر نکن.
+ابتدا فقط پیش‌نمایش بگیرید:
+
+```bash
+sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json cleanup --dry-run
+```
+
+خروجی را بررسی کنید. اگر فقط رکوردهای قدیمی/منقضی مطابق Retention حذف می‌شوند، پاک‌سازی واقعی:
+
+```bash
+sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json cleanup
+```
+
+برای جمع‌کردن فضای خالی داخل فایل SQLite، در زمان کم‌ترافیک و فقط بعد از بکاپ معتبر:
+
+```bash
+sudo /usr/local/bin/xui-factor --config /etc/xui-factor/config.json cleanup --vacuum
+```
+
+`VACUUM` ممکن است مدتی دیتابیس را قفل کند و فضای موقت دیسک بخواهد؛ در ساعت خلوت اجرا شود. این دستور فضای فایل DB را فشرده می‌کند، نه اینکه شمارنده‌های مصرف را بازنویسی کند.
+
+### بررسی اندازه دیتابیس و رویدادها
+
+```bash
+du -h /etc/x-ui/x-ui.db*
+sqlite3 /etc/x-ui/x-ui.db "SELECT event_type, COUNT(*) FROM xui_factor_events GROUP BY event_type ORDER BY COUNT(*) DESC;"
+sqlite3 /etc/x-ui/x-ui.db "PRAGMA integrity_check;"
+```
+
+اگر مسیر دیتابیس تو سفارشی است، مسیر واقعی را از `/etc/xui-factor/config.json` یا تنظیمات سرویس 3x-ui بخوان و در فرمان‌ها جایگزین کن.
+
+---
+
+## نکته درباره‌ی بکاپ ۶۵۰ مگابایتی قبلی
+
+چون دیتابیس قبلی بعد از `purge` حذف شده، عامل ۶۵۰ مگابایت را دیگر نمی‌توان با قطعیت از روی همان DB اندازه‌گیری کرد. جدول `xui_factor_events` مظنون مهمی است، چون رویدادهای `traffic_applied` در هر بار اعمال ترافیک ثبت می‌شوند؛ اما فقط با اندازه‌گیری دوره‌ای می‌توان سهم دقیق آن را اثبات کرد.
+
+این نسخه آمار تعداد و حجم جدول رویدادها را در داشبورد نشان می‌دهد تا اگر رشد دوباره شروع شد، منشأ آن قابل تشخیص باشد. `15s` و `24h` برای کاهش چشمگیر نگهداری غیرضروری پیشنهاد شده‌اند، نه تضمین مطلق اینکه دیتابیس هرگز بزرگ نشود.
+
+در صورت مشاهده‌ی رشد غیرعادی، قبل از VACUUM بکاپ بگیرید و خروجی آمار داشبورد، `du -h /etc/x-ui/x-ui.db*` و Query شمارش رویدادها را بررسی کنید.
