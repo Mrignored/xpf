@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -105,7 +106,13 @@ class PanelTest(unittest.TestCase):
         core.Manager._systemctl = staticmethod(lambda *a, **k: core.Result(127, "", "systemctl not available"))
         cls.mgr = core.Manager()
         cfg = settings.load_panel_config()
-        cfg["port"] = 0
+        # Reserve a free high port on loopback. PanelServer treats port 0 as unset,
+        # so passing zero would fall back to the real default port (909), which
+        # non-root GitHub Actions runners cannot bind.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            cfg["port"] = probe.getsockname()[1]
+        cfg["host"] = "127.0.0.1"
         cls.srv = server.PanelServer(cfg, server.ConfigCache(PANEL_CFG), cls.mgr)
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
