@@ -107,13 +107,12 @@ bootstrap_online() {
 }
 
 # ------------------------------------------------------------------- local install
-# Keep the engine version explicit and verify the official release archive before
-# replacing the running engine. The v0.6.0 wildcard is intentionally removed:
-# v0.7.0 adds the Master/Node traffic attribution used by current 3x-ui.
-FACTOR_VERSION="0.7.0"
-FACTOR_RELEASE="https://github.com/PdYrust/XuiFactor/releases/download/v${FACTOR_VERSION}"
-FACTOR_SHA_AMD64="c1b4a79e79790e475bffac9c289f596ac45620d3d1578b115a104561a2b0eab3"
-FACTOR_SHA_ARM64="482e548665671a20c9dd8aeb812fdec451c17d2c69f266ffb10d766288491fc6"
+# Pin the matching engine release. The repository can be overridden for a private fork.
+# The installer downloads both the package and its published .sha256 sidecar before
+# touching the existing engine. XFP_FACTOR_PACKAGE/XFP_FACTOR_SHA256 are test hooks.
+FACTOR_VERSION="0.8.0"
+FACTOR_REPO="${XUI_FACTOR_REPO:-Mrignored/XuiFactor}"
+FACTOR_RELEASE="https://github.com/${FACTOR_REPO}/releases/download/v${FACTOR_VERSION}"
 
 version_at_least() {  # version_at_least HAVE NEED; stable release sorts above prerelease
   python3 - "$1" "$2" <<'PYVER'
@@ -164,11 +163,11 @@ restore_factor_snapshot() {
 }
 
 install_factor() {   # install_factor [only-if-different]
-  local arch pkg dir installed bundled actual expected tmp_pkg install_rc
+  local arch pkg dir installed bundled actual expected tmp_pkg install_rc sha_file
   local had_binary=0 had_share=0 had_unit=0 had_stash=0 had_config=0 was_active=0 was_enabled=0 use_update_script=0
   case "$(uname -m)" in
-    x86_64|amd64) arch=amd64; expected="$FACTOR_SHA_AMD64" ;;
-    aarch64|arm64) arch=arm64; expected="$FACTOR_SHA_ARM64" ;;
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
     *) die "unsupported CPU: $(uname -m)" ;;
   esac
 
@@ -184,24 +183,42 @@ install_factor() {   # install_factor [only-if-different]
     if [ -f "$SYSTEMD_DIR/xui-factor.service" ]; then
       info "xui-factor $installed is already installed; preserving its current service state"
       return 0
-    elif version_at_least "$installed" "0.7.1"; then
+    elif version_at_least "$installed" "0.8.1"; then
       die "xui-factor $installed is newer than the pinned minimum, but its service unit is missing; refusing to replace it with $FACTOR_VERSION"
     fi
   fi
 
-  pkg="$HERE/vendor/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz"
   tmp_pkg="$(mktemp -d)"
   TMP_PKG="$tmp_pkg"
   trap 'rm -rf "${TMP_PKG:-}"' EXIT
-  if [ ! -f "$pkg" ]; then
-    pkg="$tmp_pkg/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz"
-    info "Downloading official XuiFactor $FACTOR_VERSION for linux_$arch"
-    curl -fL --retry 3 --connect-timeout 15 --max-time 600 \
-      -o "$pkg" "$FACTOR_RELEASE/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz" \
-      || die "could not download XuiFactor $FACTOR_VERSION; the current engine was not intentionally replaced"
+
+  if [ -n "${XFP_FACTOR_PACKAGE:-}" ]; then
+    pkg="$XFP_FACTOR_PACKAGE"
+    expected="${XFP_FACTOR_SHA256:-}"
+    [ -s "$pkg" ] || die "XFP_FACTOR_PACKAGE does not point to a readable engine archive"
+    [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]] || die "XFP_FACTOR_SHA256 must contain the 64-character SHA-256 of XFP_FACTOR_PACKAGE"
+  else
+    pkg="$HERE/vendor/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz"
+    if [ ! -f "$pkg" ]; then
+      pkg="$tmp_pkg/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz"
+      sha_file="$pkg.sha256"
+      info "Downloading XuiFactor $FACTOR_VERSION for linux_$arch from $FACTOR_REPO"
+      curl -fL --retry 3 --connect-timeout 15 --max-time 600 \
+        -o "$pkg" "$FACTOR_RELEASE/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz" \
+        || die "could not download XuiFactor $FACTOR_VERSION; the current engine was not intentionally replaced"
+      curl -fL --retry 3 --connect-timeout 15 --max-time 120 \
+        -o "$sha_file" "$FACTOR_RELEASE/xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz.sha256" \
+        || die "could not download the XuiFactor checksum; refusing to install an unverified engine"
+    else
+      sha_file="$pkg.sha256"
+    fi
+    [ -s "$sha_file" ] || die "XuiFactor checksum sidecar is missing: $sha_file"
+    expected="$(awk 'NF {print $1; exit}' "$sha_file" | tr '[:upper:]' '[:lower:]')"
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "XuiFactor checksum sidecar has an invalid SHA-256"
   fi
 
   actual="$(sha256sum "$pkg" | awk '{print $1}')"
+  expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
   [ "$actual" = "$expected" ] || die "XuiFactor archive checksum mismatch (expected $expected, got $actual); refusing to install"
   mkdir -p "$tmp_pkg/extracted"
   tar -tzf "$pkg" >/dev/null 2>&1 || die "XuiFactor archive is not a valid gzip tarball"

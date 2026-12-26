@@ -1,3 +1,10 @@
+## v1.6.2 changes
+
+* Added `legacy_owner` alongside `skip`, `min`, and `max` in the Maintenance-page policy control. It deterministically selects the owner rule by normal priority and then smaller rule ID, applying that factor to the client’s entire aggregated usage on that physical host.
+* Raised the minimum XuiFactor engine version to `0.8.0`. The installer and release workflow pin the engine version and verify downloaded assets with SHA-256.
+* `legacy_owner`, `min`, and `max` do not split usage per inbound. Exact per-inbound accounting requires the shim on the physical host that runs those inbounds.
+* The known `min` edge case remains: if an overlapping inbound has no explicit factor rule, the client may still be skipped.
+
 ## v1.6.1 changes
 
 * Added a Maintenance-page control for XuiFactor `multi_inbound_policy`, with `skip`, `min`, and `max` choices, current-value loading, and explanatory help text.
@@ -107,7 +114,7 @@ Updates run code from your repository as root: enable two-factor authentication 
 ## Factor behaviour and limits
 
 * **Precedence:** a global per-email client factor applies to all of that client's inbounds on the Master and managed Nodes, overriding inbound factors. Without a global client factor, the inbound factor applies; without either, the effective factor is `1`. Explicit engine excludes remain higher priority.
-* **Master/Node:** run XuiFactor on the Master only in a Master-with-Nodes setup. The official 0.7.0 engine applies the global e-mail rule to local Master usage and managed-Node traffic. Do not install a second engine on managed Nodes or enable `factor_on_managed_node` on the Master.
+* **Master/Node:** run XuiFactor on the Master only in a Master-with-Nodes setup. The official 0.8.0 engine applies the global e-mail rule to local Master usage and managed-Node traffic. Do not install a second engine on managed Nodes or enable `factor_on_managed_node` on the Master.
 * **Xray counter limitation:** ordinary Xray usage counters aggregate by e-mail. If the same client is on multiple inbounds on the same physical host with different effective factors (for example, one inbound explicitly scoped at `1.5` and another with no scope, whose default is `1`), ordinary counters cannot attribute bytes to each inbound. With `multi_inbound_policy=skip`, the engine refuses to guess. Explicitly setting the same factor on every overlapping inbound is supported; the panel rejects a new scope that differs from an active overlapping scope. Xray gRPC Shim can split supported local-host Xray traffic, but it is not a general solution for multiple inbounds on the same remote Node. Different physical Nodes have independent `node_client_traffics` counters.
 * Setting a global client factor removes that e-mail's legacy per-inbound client rules and overrides so they cannot outrank the global factor; inbound scopes are retained. Removing the global client factor returns the client to the inbound scope (or factor `1`).
 * The factor is >= 1 (engine limit). `0.5` is not possible with the official engine; the panel refuses it with a clear message.
@@ -123,7 +130,7 @@ License: AGPL-3.0 (same as XuiFactor).
 
 ## Build a complete offline bundle
 
-This bundle includes the full XPF source, tests, GitHub workflows, and the verified official XuiFactor 0.7.0 AMD64 archive. Rebuild the ZIP on Linux with `zip`, `tar`, and `sha256sum` installed:
+This bundle includes the full XPF source, tests, GitHub workflows, and the verified official XuiFactor 0.8.0 AMD64 archive. Rebuild the ZIP on Linux with `zip`, `tar`, and `sha256sum` installed:
 
 ```bash
 bash tools/build-full-bundle.sh

@@ -80,7 +80,7 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   await click(themeBtn); assert.strictEqual(doc.documentElement.getAttribute('data-theme'), 'dark');
   await click(themeBtn); assert.strictEqual(doc.documentElement.getAttribute('data-theme'), 'light');
 
-  const go = async (route) => { loc.hash = '#/' + route; await win.onhashchange(); await tick(600); };
+  const go = async (route) => { loc.hash = '#/' + route; await win.onhashchange(); await tick(1000); };
   const main = () => all(app, (e) => e.tagName === 'MAIN')[0];
   // dialogs are appended last, so the last matching button belongs to the open dialog
   const modalBtn = async (label) => { const b = byText(doc.body, 'button', label).pop(); assert.ok(b, 'modal button ' + label); await click(b); await tick(600); };
@@ -91,7 +91,7 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   let inputs = all(main(), (e) => e.tagName === 'INPUT' && e.attrs.placeholder);
   const idIn = inputs.find((i) => i.attrs.placeholder === 'شناسه اینباند'); const fIn = inputs.find((i) => i.attrs.placeholder.startsWith('ضریب'));
   idIn.value = '1'; fIn.value = '2.5';
-  await click(byText(main(), 'button', 'ثبت ضریب')[0]); await tick(800);
+  await click(byText(main(), 'button', 'ثبت ضریب')[0]); await tick(1100);
   assert.ok(text(main()).includes('×2.5'), 'inbound factor visible: ' + text(main()).slice(0, 300));
 
   // edit through modal
@@ -106,7 +106,7 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   inputs = all(main(), (e) => e.tagName === 'INPUT' && e.attrs.placeholder);
   inputs.find((i) => i.attrs.placeholder === 'ایمیل کلاینت').value = 'user5';
   inputs.find((i) => i.attrs.placeholder.startsWith('ضریب')).value = '1.7';
-  await click(byText(main(), 'button', 'ثبت ضریب سراسری')[0]); await tick(800);
+  await click(byText(main(), 'button', 'ثبت ضریب سراسری')[0]); await tick(1100);
   assert.ok(text(main()).includes('×1.7') && text(main()).includes('ضریب سراسری کلاینت'), 'global client factor visible');
 
   // select two rows, bulk delete
@@ -134,7 +134,7 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   step('events, maintenance, account');
   await go('events');
   assert.ok(text(main()).includes('فعال‌سازی قانون') || text(main()).includes('ثبت ضریب اختصاصی'), 'events listed');
-  await go('maintenance');
+  await go('maintenance'); await tick(500);
   assert.ok(text(main()).includes('حذف کامل فاکتور از دیتابیس') && text(main()).includes('حذف فقط پنل وب'), 'purge and uninstall options');
   assert.ok(text(main()).includes('کنترل رشد دیتابیس فاکتور'), 'factor storage controls visible');
   assert.ok(text(main()).includes('تازه‌سازی آمار دیتابیس') && text(main()).includes('ذخیره تنظیمات نگهداری'), 'factor storage actions visible');
@@ -143,9 +143,12 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   assert.ok(text(main()).includes('رد کردن تداخل (Skip)'), 'skip policy option rendered');
   assert.ok(text(main()).includes('کمترین ضریب (Min)'), 'min policy option rendered');
   assert.ok(text(main()).includes('بیشترین ضریب (Max)'), 'max policy option rendered');
+  assert.ok(text(main()).includes('مالکیت اولین قانون (Legacy Owner)'), 'legacy-owner policy option rendered');
   assert.ok(text(main()).includes('min و max مصرف هر Inbound را جدا نمی‌کنند'), 'min/max limitation warning rendered');
   const policySelect = all(main(), (e) => e.tagName === 'SELECT').find((e) => e.childNodes.some((c) => c.textContent.includes('بیشترین ضریب')));
   assert.ok(policySelect, 'policy selector found');
+  policySelect.value = 'legacy_owner'; await fire(policySelect, 'change');
+  assert.ok(text(main()).includes('اولین Rule فعال'), 'legacy-owner help text rendered');
   policySelect.value = 'max'; await fire(policySelect, 'change');
   assert.ok(text(main()).includes('بیشترین ضریب مؤثر'), 'policy-specific help text rendered');
   await click(byText(main(), 'button', 'حذف فقط پنل وب')[0]); await tick(200);

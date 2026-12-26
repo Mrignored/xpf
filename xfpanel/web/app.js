@@ -717,21 +717,28 @@
       h('p', { class: 'muted' }, t('پاکسازی خودکار باید روشن بماند. ذخیره تنظیمات در صورت فعال بودن سرویس، آن را یک‌بار Restart می‌کند؛ ضریب‌ها و شمارنده‌ها تغییر نمی‌کنند.')),
       h('div', { class: 'row' }, [storageSave, storageRefresh]), storageSummary);
     const policySelect = h('select', { class: 'ltr' },
-      [['skip', t('رد کردن تداخل (Skip)')], ['min', t('کمترین ضریب (Min)')], ['max', t('بیشترین ضریب (Max)')]]
+      [['skip', t('رد کردن تداخل (Skip)')], ['min', t('کمترین ضریب (Min)')], ['max', t('بیشترین ضریب (Max)')], ['legacy_owner', t('مالکیت اولین قانون (Legacy Owner)')]]
         .map(([v, label]) => h('option', { value: v }, label)));
     const policyHint = h('p', { class: 'muted' });
-    const policyWarning = h('div', { class: 'note warn' },
-      h('div', {}, t('هشدار: min و max مصرف هر Inbound را جدا نمی‌کنند؛ یک ضریب را روی کل مصرف تجمیعی همان کلاینت در همان میزبان اعمال می‌کنند.')),
-      h('div', {}, t('نکته موتور 0.7.0: اگر یکی از Inboundهای مشترک هیچ ضریب صریحی نداشته باشد، گزینه Min ممکن است همچنان Skip کند؛ برای Min باید برای Inboundهای مشترک ضریب صریح تعریف شده باشد.')));
+    const policyWarning = h('div', { class: 'note warn' });
     const policySave = h('button', { class: 'btn primary' }, t('ذخیره سیاست تداخل'));
     const policyDescription = {
       skip: t('اگر کلاینت روی چند Inbound یک میزبان با ضرایب مؤثر متفاوت باشد، مصرف آن میزبان رد می‌شود تا عدد اشتباه ثبت نشود.'),
-      min: t('کمترین ضریب مؤثر بین Inboundهای همان میزبان برای کل مصرف تجمیعی آن کلاینت انتخاب می‌شود. طبق مستندات، Inbound بدون ضریب معادل ۱ است؛ اما باینری 0.7.0 در این حالت ممکن است همچنان Skip کند.'),
-      max: t('بیشترین ضریب مؤثر بین Inboundهای همان میزبان برای کل مصرف تجمیعی آن کلاینت انتخاب می‌شود. Inbound بدون ضریب، ضریب ۱ دارد.')
+      min: t('کمترین ضریب مؤثر بین Inboundهای همان میزبان برای کل مصرف تجمیعی آن کلاینت انتخاب می‌شود. طبق مستندات، Inbound بدون ضریب معادل ۱ است؛ اما باینری 0.8.0 در این حالت ممکن است همچنان Skip کند.'),
+      max: t('بیشترین ضریب مؤثر بین Inboundهای همان میزبان برای کل مصرف تجمیعی آن کلاینت انتخاب می‌شود. Inbound بدون ضریب، ضریب ۱ دارد.'),
+      legacy_owner: t('رفتار سازگار با موتور 0.6: اولین Rule فعال بر اساس اولویت و سپس شناسه کوچک‌تر Rule مالک کل مصرف تجمیعی کلاینت در همان میزبان می‌شود. این حالت مصرف Inboundها را جدا نمی‌کند؛ ممکن است ضریب یک Inbound روی مصرف همان کلاینت در Inboundهای دیگر همان میزبان نیز اعمال شود.')
     };
     const renderPolicyHint = () => {
-      policyHint.textContent = policyDescription[policySelect.value] || policyDescription.skip;
-      policyWarning.style.display = policySelect.value === 'skip' ? 'none' : 'block';
+      const selectedPolicy = policySelect.value;
+      policyHint.textContent = policyDescription[selectedPolicy] || policyDescription.skip;
+      clear(policyWarning).append(h('div', {}, t('هشدار: min و max مصرف هر Inbound را جدا نمی‌کنند؛ یک ضریب را روی کل مصرف تجمیعی همان کلاینت در همان میزبان اعمال می‌کنند.')));
+      if (selectedPolicy === 'min') {
+        policyWarning.append(h('div', {}, t('نکته موتور 0.8.0: اگر یکی از Inboundهای مشترک هیچ ضریب صریحی نداشته باشد، گزینه Min ممکن است همچنان Skip کند؛ برای Min باید برای Inboundهای مشترک ضریب صریح تعریف شده باشد.')));
+      }
+      if (selectedPolicy === 'legacy_owner') {
+        policyWarning.append(h('div', {}, t('legacy_owner رفتار تجمیعی نسخه 0.6 را برمی‌گرداند: اولین Rule فعال بر اساس اولویت و شناسه کوچک‌تر برنده است و ضریب آن روی کل مصرف کلاینت در همان میزبان اعمال می‌شود. برای تفکیک واقعی هر Inbound از Shim محلی استفاده کنید.')));
+      }
+      policyWarning.style.display = selectedPolicy === 'skip' ? 'none' : 'block';
     };
     policySelect.addEventListener('change', renderPolicyHint);
     const policyCard = h('div', { class: 'card' },

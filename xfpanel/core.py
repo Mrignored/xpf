@@ -1390,7 +1390,7 @@ class Manager:
         return info
 
     # -- multi-inbound conflict policy
-    MULTI_INBOUND_POLICIES = ("skip", "min", "max")
+    MULTI_INBOUND_POLICIES = ("skip", "min", "max", "legacy_owner")
 
     def multi_inbound_policy_status(self) -> Dict[str, Any]:
         """Return the engine's configured policy, defaulting to XuiFactor's documented skip."""
@@ -1407,9 +1407,10 @@ class Manager:
         """Safely update multi_inbound_policy and restart only the factor sidecar.
 
         This setting changes the engine's conflict resolution for a client attached
-        to multiple inbounds with different effective factors on the same host. It
-        does not provide per-inbound byte attribution: min/max select one factor for
-        that client's aggregated traffic on the affected host.
+        to multiple inbounds with different effective factors on the same host.
+        min/max select one factor for aggregated host traffic; legacy_owner restores
+        deterministic v0.6 first-scope ownership. Exact per-inbound attribution uses
+        the optional local Xray gRPC shim instead.
         """
         policy = body.get("policy") if isinstance(body, dict) else None
         if not isinstance(policy, str):

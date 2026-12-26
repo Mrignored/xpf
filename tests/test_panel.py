@@ -630,7 +630,7 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertEqual(body["policy"], "skip")
         self.assertTrue(body["valid"])
-        self.assertEqual(body["allowed"], ["skip", "min", "max"])
+        self.assertEqual(body["allowed"], ["skip", "min", "max", "legacy_owner"])
         with open(FACTOR_CFG, encoding="utf-8") as fh:
             self.assertNotIn("multi_inbound_policy", json.load(fh))
 
@@ -652,17 +652,26 @@ class PanelTest(unittest.TestCase):
             with open(FACTOR_CFG, encoding="utf-8") as fh:
                 updated = json.load(fh)
             self.assertEqual(updated["multi_inbound_policy"], "max")
-            self.assertEqual(updated["database_path"], DB)
-            self.assertEqual(updated["database_backend"], "sqlite")
-            self.assertEqual(updated["poll_interval"], "5s")
-            self.assertEqual(restarts, [("restart", settings.FACTOR_SERVICE)])
+            # The compatibility policy is persisted by the same API and restarts the sidecar once.
+            status, legacy = self.c.post("/api/factor/policy", {"policy": "legacy_owner"})
+            self.assertEqual(status, 200, legacy)
+            self.assertEqual(legacy["policy"], "legacy_owner")
+            self.assertTrue(legacy["changed"])
+            self.assertTrue(legacy["restarted"])
+            with open(FACTOR_CFG, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved["multi_inbound_policy"], "legacy_owner")
+            self.assertEqual(saved["database_path"], DB)
+            self.assertEqual(saved["database_backend"], "sqlite")
+            self.assertEqual(saved["poll_interval"], "5s")
+            self.assertEqual(restarts, [("restart", settings.FACTOR_SERVICE), ("restart", settings.FACTOR_SERVICE)])
 
             # Re-saving the selected policy is idempotent and does not restart.
-            status, body = self.c.post("/api/factor/policy", {"policy": "max"})
+            status, body = self.c.post("/api/factor/policy", {"policy": "legacy_owner"})
             self.assertEqual(status, 200, body)
             self.assertFalse(body["changed"])
             self.assertFalse(body["restarted"])
-            self.assertEqual(len(restarts), 1)
+            self.assertEqual(len(restarts), 2)
         finally:
             self.mgr._write_config(FACTOR_CFG, original)
             self.mgr.reader.invalidate()

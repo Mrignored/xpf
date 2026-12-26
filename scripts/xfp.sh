@@ -20,7 +20,7 @@ export XFP_CONFIG="$PANEL_CONF"
 export XFP_FACTOR_CONFIG="${XFP_FACTOR_CONFIG:-$CONF_DIR/config.json}"
 export XFP_FACTOR_BIN="${XFP_FACTOR_BIN:-$ROOT/usr/local/bin/xui-factor}"
 export XFP_FACTOR_UNIT="${XFP_FACTOR_UNIT:-$SYSTEMD_DIR/xui-factor.service}"
-XFP_FACTOR_MIN_VERSION="0.7.0"
+XFP_FACTOR_MIN_VERSION="0.8.0"
 export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 YES="${XFP_YES:-0}"          # 1 = never prompt, use defaults / flags
