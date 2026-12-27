@@ -1,6 +1,8 @@
 """English translations. Keys are the Persian source texts used in the code (see i18n.py)."""
 
 EN = {
+    "اینباند {} با اینباندهای دیگر کلاینت مشترک دارد. طبق سیاست legacy_owner ضریب قدیمی‌ترین ثبت روی کل مصرف آن کلاینت‌ها اعمال می‌شود؛ تغییر ضریب یک اینباند، ثبت آن را جدیدترین می‌کند.": "Inbound {} shares clients with other inbounds. Under legacy_owner the factor registered first applies to all their traffic; changing an inbound's factor makes it the newest registration.",
+    "اینباند {} با اینباندهای دیگر کلاینت مشترک دارد. طبق سیاست {} فقط یکی از ضریب‌ها روی کل مصرف آن کلاینت‌ها اعمال می‌شود.": "Inbound {} shares clients with other inbounds. Under the {} policy only one of the factors applies to all their traffic.",
     "Content-Length نامعتبر است.": "Invalid Content-Length header.",
     "{} رکورد مربوط به کلاینت‌هایی که در این سرور نیستند نادیده گرفته شد.": "{} records for clients that do not exist on this server were ignored.",
     "{} نامعتبر است.": "Invalid {}.",

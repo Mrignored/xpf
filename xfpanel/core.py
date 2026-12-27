@@ -502,12 +502,16 @@ class Reader:
             "THEN CAST(substr(message, instr(message,'traffic id ') + 11) AS INTEGER) "
             "ELSE -id END"
         )
+        # Engine 0.8.1+ writes one row per client per hour and says how many
+        # applications it holds; older rows are one application each.
+        ticks_expr = ("CASE WHEN instr(message,' ticks=') > 0 "
+                      "THEN CAST(substr(message, instr(message,' ticks=') + 7) AS INTEGER) ELSE 1 END")
         cutoff = int(time.time()) - 86400
         row = conn.execute(
             """
             WITH events AS (
                 SELECT id, created_at, {modern} AS modern_extra,
-                       {legacy} AS legacy_total, {traffic_key} AS traffic_key
+                       {legacy} AS legacy_total, {traffic_key} AS traffic_key, {ticks} AS ticks
                 FROM xui_factor_events
                 WHERE event_type = 'traffic_applied'
             ),
@@ -536,12 +540,12 @@ class Reader:
                 FROM legacy_steps
             )
             SELECT
-                (SELECT COUNT(*) FROM events),
+                COALESCE((SELECT SUM(ticks) FROM events), 0),
                 COALESCE((SELECT SUM(extra) FROM deltas), 0),
                 (SELECT MAX(created_at) FROM events),
-                (SELECT COUNT(*) FROM events WHERE created_at >= ?),
+                COALESCE((SELECT SUM(ticks) FROM events WHERE created_at >= ?), 0),
                 COALESCE((SELECT SUM(extra) FROM deltas WHERE created_at >= ?), 0)
-            """.format(modern=modern_expr, legacy=legacy_expr, traffic_key=traffic_key),
+            """.format(modern=modern_expr, legacy=legacy_expr, traffic_key=traffic_key, ticks=ticks_expr),
             (cutoff, cutoff),
         ).fetchone()
         return {"applications": row[0], "extra_bytes": row[1], "last_applied_at": row[2],
@@ -1006,6 +1010,8 @@ class Manager:
             if not self.reader.inbound_exists(iid):
                 raise FactorError(tr("اینباند {} وجود ندارد.", iid), 404)
             self._require_running()
+            policy = self.multi_inbound_policy_status()["policy"]
+            mixed = False  # shared clients whose differing factors the engine resolves itself
             for other, count in sorted(self.reader.inbound_overlap(iid).items()):
                 if other == 0:
                     raise FactorError(tr("اینباند {} کلاینت‌های مشترک با ضریب سراسری دارد ({} کلاینت)؛ ثبت ضریب برای آن بی‌اثر است و فقط رویدادهای تکراری می‌سازد.", iid, count), 409)
@@ -1015,17 +1021,26 @@ class Manager:
                 # leaves the client ambiguous (default 1 on the other inbound).
                 if other_scope and other_scope["state"] == "active" and other_scope["factor"] == text:
                     continue
+                # Only skip leaves such a client unfactored. min still skips it
+                # unless the other inbound has an explicit factor too.
+                if policy in ("legacy_owner", "max") or (
+                        policy == "min" and other_scope and other_scope["state"] == "active"):
+                    mixed = True
+                    continue
                 raise FactorError(tr("اینباند {} با اینباند {} روی یک میزبان {} کلاینت مشترک دارد. چون شمارنده عادی Xray بر اساس Email تجمیع می‌شود، ضریب‌های مؤثر متفاوت (از جمله ضریب ۱ پیش‌فرض در Inbound بدون ضریب) برای این کلاینت قابل تفکیک نیستند و موتور آن را با multi_inbound_policy=skip رد می‌کند. ضریب دو Inbound را یکسان کنید یا برای این کلاینت از ضریب سراسری Email استفاده کنید؛ برای ترافیک محلی پشتیبانی‌شده، Xray gRPC Shim هم قابل استفاده است.", iid, other, count), 409)
+            notes = []
+            if mixed:
+                notes.append(tr("اینباند {} با اینباندهای دیگر کلاینت مشترک دارد. طبق سیاست legacy_owner ضریب قدیمی‌ترین ثبت روی کل مصرف آن کلاینت‌ها اعمال می‌شود؛ تغییر ضریب یک اینباند، ثبت آن را جدیدترین می‌کند.", iid) if policy == "legacy_owner" else tr("اینباند {} با اینباندهای دیگر کلاینت مشترک دارد. طبق سیاست {} فقط یکی از ضریب‌ها روی کل مصرف آن کلاینت‌ها اعمال می‌شود.", iid, policy))
             existing = self.reader.live_inbound_scope(iid)
             if existing is None:
                 self.cli_strict("enable-all", "--inbound-id", str(iid), "--factor", text)
-                return {"inbound_id": iid, "factor": text, "restored_client_rules": 0, "warnings": []}
+                return {"inbound_id": iid, "factor": text, "restored_client_rules": 0, "warnings": notes}
             keep = self.reader.live_single_rules(iid)
             self.tick()
             self.cli_strict("disable-all", "--inbound-id", str(iid))
             self.cli_strict("enable-all", "--inbound-id", str(iid), "--factor", text)
             restored, warnings = self._restore_clients(keep, iid)
-        return {"inbound_id": iid, "factor": text, "restored_client_rules": restored, "warnings": warnings}
+        return {"inbound_id": iid, "factor": text, "restored_client_rules": restored, "warnings": notes + warnings}
 
     @_invalidates
     def remove_inbound(self, inbound_id: Any) -> Dict[str, Any]:
@@ -1185,7 +1200,11 @@ class Manager:
                     failed.append({"item": item, "error": exc.message})
         finally:
             self.reader.invalidate()
-        return {"ok": len(ok), "failed": failed}
+        result: Dict[str, Any] = {"ok": len(ok), "failed": failed}
+        warnings = [w for done in ok if isinstance(done, dict) for w in done.get("warnings") or []]
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
     # -- global actions
     @_invalidates

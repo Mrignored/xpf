@@ -163,6 +163,8 @@
   const summary = (label, r) => {
     if (r.ok) toast(label + ': ' + r.ok + t(' مورد موفق') + (r.failed.length ? t('، ') + r.failed.length + t(' ناموفق') : ''), r.failed.length ? '' : 'ok');
     else if (r.failed.length) toast(label + t(' ناموفق بود.'), 'bad');
+    if (r.warnings && r.warnings.length) modal({ title: label, body: h('div', { class: 'note warn' }, r.warnings.map((w) => h('div', {}, w))),
+      actions: [{ label: t('بستن'), kind: 'primary', value: true }] });
   };
 
   const pager = (payload, onChange) => {

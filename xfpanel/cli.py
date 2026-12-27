@@ -86,6 +86,8 @@ def _report(result: Dict[str, Any], done: str) -> int:
     print("{}: {} ok, {} failed".format(done, result["ok"], len(result["failed"])))
     for failure in result["failed"]:
         print("  FAILED {}: {}".format(failure["item"], failure["error"]))
+    for warning in result.get("warnings", []):
+        print("  WARNING {}".format(warning))
     return 1 if result["failed"] else 0
 
 

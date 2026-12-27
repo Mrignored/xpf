@@ -1,3 +1,8 @@
+## v1.6.3 changes
+
+* Fixes database lock-ups, high CPU and an unreachable 3x-ui panel after a few days of use (mostly with `legacy_owner`). The fix is in engine `0.8.1`, which this release installs.
+* `traffic_applied` is now one row per client per hour instead of one per tick. Dashboard statistics add up `ticks=N`.
+
 ## v1.6.2 changes
 
 * Added `legacy_owner` alongside `skip`, `min`, and `max` in the Maintenance-page policy control. It deterministically selects the owner rule by normal priority and then smaller rule ID, applying that factor to the client’s entire aggregated usage on that physical host.

@@ -269,6 +269,28 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(decision.ok, decision.err)
         self.assertIn("effective factor: 1.5", decision.out)
 
+    def test_legacy_owner_accepts_a_different_factor_on_a_shared_inbound(self):
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(1,2,'',0)")
+        conn.commit(); conn.close()
+        self.mgr.set_inbound(1, "1.5")
+        with self.assertRaises(core.FactorError):
+            self.mgr.set_inbound(2, "2")  # skip, the default, still refuses
+        with open(FACTOR_CFG, encoding="utf-8") as fh:
+            original = json.load(fh)
+        try:
+            self.mgr._write_config(FACTOR_CFG, dict(original, multi_inbound_policy="legacy_owner"))
+            status, body = self.c.post("/api/inbounds/set", {"ids": [2], "factor": "2"})
+            self.assertEqual((status, body["ok"], body["failed"]), (200, 1, []), body)
+            self.assertIn("legacy_owner", body["warnings"][0])
+            decision = self.mgr.cli("explain", "--email", "user1", "--inbound-id", "1")
+            self.assertIn("effective factor: 1.5", decision.out)  # the older registration owns user1
+            own = self.mgr.cli("explain", "--email", "user4", "--inbound-id", "2")
+            self.assertIn("effective factor: 2", own.out)
+        finally:
+            self.mgr._write_config(FACTOR_CFG, original)
+            self.mgr.reader.invalidate()
+
     def test_engine_skips_when_one_shared_inbound_uses_default_factor_one(self):
         conn = sqlite3.connect(DB)
         conn.execute("INSERT INTO client_inbounds(client_id,inbound_id,flow_override,created_at) VALUES(1,2,'',0)")
@@ -501,6 +523,26 @@ class PanelTest(unittest.TestCase):
         self.mgr.reader.invalidate()
         _, ov = self.c.get("/api/overview/impact")
         self.assertEqual((ov["applications"], ov["extra_bytes"], ov["applications_24h"], ov["extra_bytes_24h"]), (4, 40 + 3 + 70 + 500, 3, 113))
+
+    def test_aggregated_events_count_every_tick_they_hold(self):
+        self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": "2"})
+        now = int(__import__('time').time())
+        db = sqlite3.connect(DB)
+        db.executemany(
+            "insert into xui_factor_events(rule_id,event_type,message,created_at) values (NULL,'traffic_applied',?,?)",
+            [("traffic id 1 inbound 1 email user1 extra_up=10 extra_down=20 ticks=720", now - 60),
+             ("traffic id 1 inbound 1 email user1 extra_up=1 extra_down=2 ticks=5", now - 2 * 86400),
+             ("traffic id 1 inbound 1 email user1 extra_up=3 extra_down=4", now - 30)],
+        )
+        db.commit()
+        db.close()
+        self.mgr.reader.invalidate()
+
+        _, impact = self.c.get("/api/overview/impact")
+        self.assertEqual(
+            (impact["applications"], impact["extra_bytes"], impact["applications_24h"], impact["extra_bytes_24h"]),
+            (726, 40, 721, 37),
+        )
 
     def test_legacy_cumulative_extra_snapshots_are_counted_as_deltas(self):
         self.c.post("/api/clients/set", {"items": [{"email": "user1"}], "factor": "2"})
