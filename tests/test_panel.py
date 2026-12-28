@@ -187,12 +187,12 @@ class PanelTest(unittest.TestCase):
         status, data = self.c.post("/api/clients/set", {"items": [{"email": "user1", "inbound_id": 1}], "factor": "1.5"})
         self.assertEqual((status, data["ok"], data["failed"]), (200, 1, []))
         _, lst = self.c.get("/api/clients?state=factored")
-        self.assertEqual([(i["email"], i["factor"], i["source"]) for i in lst["items"]], [("user1", "1.5", "single")])
-        # update goes through an override and wins
+        self.assertEqual([(i["email"], i["factor"], i["source"]) for i in lst["items"]], [("user1", "1.5", "global_client")])
+        # setting it again replaces the factor
         self.c.post("/api/clients/set", {"items": [{"email": "user1", "inbound_id": 1}], "factor": "3"})
         _, lst = self.c.get("/api/clients?q=user1")
-        self.assertEqual((lst["items"][0]["factor"], lst["items"][0]["source"], lst["items"][0]["base_factor"]), ("3", "override", "1.5"))
-        # remove drops both the override and the rule
+        self.assertEqual((lst["items"][0]["factor"], lst["items"][0]["source"]), ("3", "global_client"))
+        # remove drops the client factor
         status, data = self.c.post("/api/clients/remove", {"items": [{"email": "user1", "inbound_id": 1}]})
         self.assertEqual(data["ok"], 1)
         _, lst = self.c.get("/api/clients?state=factored")
@@ -213,8 +213,7 @@ class PanelTest(unittest.TestCase):
         # that scope and any previously-created per-inbound override.
         status, data = self.c.post("/api/inbounds/set", {"ids": [1], "factor": "1.5"})
         self.assertEqual((status, data["ok"]), (200, 1))
-        status, data = self.c.post("/api/clients/set", {"items": [{"email": "user1", "inbound_id": 1}], "factor": "3"})
-        self.assertEqual((status, data["ok"]), (200, 1))
+        self.mgr.cli_strict("override", "--email", "user1", "--inbound-id", "1", "--factor", "3")  # left by an older panel
         self.assertEqual(self.mgr.reader.client_state("user1", 1)["override"], True)
 
         status, data = self.c.post("/api/clients/set", {"items": [{"email": "user1", "global": True}], "factor": "2"})
@@ -239,10 +238,109 @@ class PanelTest(unittest.TestCase):
         _, clients = self.c.get("/api/clients?q=user1")
         self.assertEqual((clients["items"][0]["source"], clients["items"][0]["factor"]), ("scope", "1.5"))
 
+    def _decision(self, email, inbound_id):
+        res = self.mgr.cli("explain", "--email", email, "--inbound-id", str(inbound_id))
+        self.assertTrue(res.ok, res.err)
+        return res.out
+
+    def test_client_factor_wins_in_either_order_and_factor_one_exempts(self):
+        self.mgr.set_client("user1", None, "3")       # before the inbound factor
+        self.mgr.set_inbound(1, "1.5")
+        self.mgr.set_client("user2", None, "1")       # after it; 1 means "not multiplied"
+        self.assertIn("effective factor: 3", self._decision("user1", 1))
+        self.assertIn("effective factor: 1\n", self._decision("user2", 1) + "\n")
+        self.assertIn("effective factor: 1.5", self._decision("user3", 1))
+        self.mgr.remove_inbound(1)
+        self.mgr.set_inbound(1, "1.2")                # inbound changes never touch it
+        self.assertIn("effective factor: 3", self._decision("user1", 1))
+
+    def test_every_client_of_an_inbound_can_have_its_own_factor(self):
+        for mail in ("user1", "user2", "user3"):
+            self.mgr.set_client(mail, None, "2")
+        result = self.mgr.set_inbound(1, "1.5")
+        self.assertEqual(result["factor"], "1.5")
+        self.assertEqual(self.mgr.reader.live_inbound_scope(1)["factor"], "1.5")
+        self.assertIn("effective factor: 2", self._decision("user1", 1))
+
+    def test_override_of_an_older_panel_is_shown_on_every_inbound(self):
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT INTO client_inbounds VALUES(1, 2, '', 0)")
+        conn.commit(); conn.close()
+        self.mgr.set_inbound(1, "1.5")
+        self.mgr.set_inbound(2, "1.5")
+        self.mgr.cli_strict("override", "--email", "user1", "--inbound-id", "1", "--factor", "3")
+        self.mgr.reader.invalidate()
+        for query in ("q=user1", "q=user1&inbound_id=2"):
+            _, lst = self.c.get("/api/clients?" + query)
+            self.assertEqual((lst["items"][0]["source"], lst["items"][0]["factor"]), ("override", "3"), query)
+        self.assertEqual(self.mgr.remove_client("user1", 2)["removed"], ["override"])
+        self.assertIn("effective factor: 1.5", self._decision("user1", 1))
+
+    def test_saving_an_inbound_turns_old_client_rules_into_client_factors(self):
+        self.mgr.set_inbound(1, "1.5")
+        self.mgr.cli_strict("enable", "--email", "user4", "--inbound-id", "2", "--factor", "3")
+        result = self.mgr.set_inbound(2, "1.2")
+        self.assertEqual((result["restored_client_rules"], result["warnings"]), (1, []))
+        result = self.mgr.set_inbound(2, "1.4")       # nothing left to convert
+        self.assertEqual((result["restored_client_rules"], result["warnings"]), (0, []))
+        self.assertEqual(self.mgr.reader.client_global_rule("user4")["factor"], "3")
+        self.assertIn("effective factor: 3", self._decision("user4", 2))
+
+    def test_old_client_rule_on_an_unfactored_inbound_becomes_the_client_factor(self):
+        self.mgr.cli_strict("enable", "--email", "user4", "--inbound-id", "2", "--factor", "1.5")
+        self.mgr.cli_strict("override", "--email", "user4", "--inbound-id", "2", "--factor", "3")
+        result = self.mgr.set_inbound(2, "1.4")
+        self.assertEqual((result["restored_client_rules"], len(result["warnings"])), (1, 1))
+        self.assertEqual(self.mgr.reader.client_global_rule("user4")["factor"], "3")
+        _, ib = self.c.get("/api/inbounds")
+        self.assertEqual({i["id"]: i["client_rules"] for i in ib["items"]}[2], 1)
+
+    def test_own_factor_clients_do_not_block_inbound_factors(self):
+        conn = sqlite3.connect(DB)
+        conn.execute("INSERT INTO client_inbounds VALUES(1, 2, '', 0)")
+        conn.commit(); conn.close()
+        self.mgr.set_inbound(1, "1.5")
+        with self.assertRaises(core.FactorError):
+            self.mgr.set_inbound(2, "2")             # skip policy: ambiguous for user1
+        self.mgr.set_client("user1", None, "3")
+        self.assertEqual(self.mgr.set_inbound(2, "2")["factor"], "2")
+
+    def test_failed_safety_backup_stops_purge_and_restore(self):
+        from xfpanel import backup
+        self.mgr.set_inbound(1, "1.5")
+        made = backup.create_backup(self.mgr)
+        original = backup.create_backup
+
+        def broken(*args, **kwargs):
+            raise core.FactorError("disk full", 500)
+
+        backup.create_backup = broken
+        try:
+            with self.assertRaises(core.FactorError):
+                self.mgr.purge(remove_service=False)
+            self.mgr.set_inbound(1, "2")
+            with self.assertRaises(core.FactorError):
+                backup.restore_backup(self.mgr, made["name"])
+        finally:
+            backup.create_backup = original
+        self.assertEqual(self.mgr.reader.live_inbound_scope(1)["factor"], "2")
+
+    def test_negative_content_length_is_rejected_without_reading(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(b"POST /api/login HTTP/1.1\r\nHost: x\r\nX-Requested-With: XFPanel\r\n"
+                         b"Content-Type: application/json\r\nContent-Length: -1\r\n\r\n")
+            reply = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break            # the server answered and closed the connection
+                reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.1 400"), reply[:80])
+
     def test_global_client_conversion_clears_legacy_inbound_rule(self):
         # A legacy single-client rule on one inbound is converted to the global
         # email rule; it must not block or out-rank the global rule.
-        self.mgr.set_client("user2", 1, "3")
+        self.mgr.cli_strict("enable", "--email", "user2", "--inbound-id", "1", "--factor", "3")
         result = self.mgr.set_global_client("user2", "2.25")
         self.assertEqual(result["mode"], "global_rule")
         self.assertEqual(result["cleared_inbound_rules"], [1])
@@ -255,8 +353,8 @@ class PanelTest(unittest.TestCase):
         self.assertNotIn((1, 3000000), rows)
         state = self.mgr.reader.client_state("user2", 1)
         self.assertTrue(state["global_rule"])
-        with self.assertRaises(core.FactorError):
-            self.mgr.set_client("user2", 1, "4")
+        self.assertEqual(self.mgr.set_client("user2", 1, "4")["mode"], "global_rule")
+        self.assertEqual(self.mgr.reader.client_global_rule("user2")["factor"], "4")
 
     def test_same_host_overlapping_inbounds_allow_same_active_factor(self):
         conn = sqlite3.connect(DB)
@@ -369,12 +467,12 @@ class PanelTest(unittest.TestCase):
         by_id = {i["id"]: i for i in ib["items"]}
         self.assertEqual((by_id[2]["factor"], by_id[2]["state"], by_id[2]["clients"]), ("2.5", "active", 4))
         self.assertIsNone(by_id[1]["factor"])
-        # client inside the scope gets its own factor through an override
+        # a client inside the scope gets its own factor, which beats the inbound's
         _, data = self.c.post("/api/clients/set", {"items": [{"email": "user5", "inbound_id": 2}], "factor": "4"})
         self.assertEqual(data["ok"], 1, data)
         _, lst = self.c.get("/api/clients?inbound_id=2")
         eff = {i["email"]: (i["factor"], i["source"]) for i in lst["items"]}
-        self.assertEqual(eff["user5"], ("4", "override"))
+        self.assertEqual(eff["user5"], ("4", "global_client"))
         self.assertEqual(eff["user6"], ("2.5", "scope"))
         # removing the client factor falls back to the inbound factor
         self.c.post("/api/clients/remove", {"items": [{"email": "user5"}]})
@@ -907,7 +1005,7 @@ class PanelTest(unittest.TestCase):
         self.assertIn("effective factor: 1.5", decision.out)
 
     def test_global_client_conversion_rolls_back_if_global_enable_fails(self):
-        self.mgr.set_client("user2", 1, "3")
+        self.mgr.cli_strict("enable", "--email", "user2", "--inbound-id", "1", "--factor", "3")
         original = self.mgr.cli
 
         def fail_global_enable(*args, **kwargs):
@@ -993,29 +1091,17 @@ class PanelTest(unittest.TestCase):
         conn.commit(); conn.close()
 
         self.assertEqual(self.mgr.node_info()["role"], "master")
-        # Independent direct client rules on two different hosts must both be
-        # stored as rules (not mistaken for an existing rule on the other host).
-        a = self.mgr.set_client("user4", 1, "2")
-        b = self.mgr.set_client("user4", 2, "3")
-        self.assertEqual(a["mode"], "rule")
-        self.assertEqual(b["mode"], "rule")
-
+        # A client factor is one factor for the Master and every Node.
+        self.mgr.set_client("user4", 1, "2")
+        self.mgr.set_client("user4", 2, "3")
         _, clients = self.c.get("/api/clients?q=user4&size=50")
         item = next(x for x in clients["items"] if x["email"] == "user4")
-        self.assertEqual(item["source"], "multi")
-        self.assertEqual(item["factor"], "multiple")
-        self.assertEqual({x["factor"] for x in item["multi_factors"]}, {"2", "3"})
-
-        # Removing the Node's rule must not remove the Master rule for same email.
+        self.assertEqual((item["source"], item["factor"]), ("global_client", "3"))
         status, result = self.c.post("/api/clients/remove", {"items": [{"email": "user4", "inbound_id": 2}]})
-        self.assertEqual(status, 200, result)
-        local_state = self.mgr.reader.client_state("user4", 1)
-        remote_state = self.mgr.reader.client_state("user4", 2)
-        self.assertTrue(local_state["own_rule"])
-        self.assertFalse(remote_state["own_rule"])
+        self.assertEqual((status, result["ok"]), (200, 1), result)
+        self.assertIsNone(self.mgr.reader.client_global_rule("user4"))
 
         # A scope on another Node is not an overlap; a scope on the same host is.
-        self.mgr.cli_strict("disable", "--email", "user4", "--inbound-id", "1")
         self.mgr.set_inbound(1, "2")
         self.assertEqual(self.mgr.reader.inbound_overlap(2), {})
         self.assertEqual(self.mgr.reader.inbound_overlap(3), {1: 1})
@@ -1148,8 +1234,8 @@ class BackupTest(PanelTest):
         self.assertGreaterEqual(res["skipped_missing_clients"], 1)  # user6 does not exist there
         self.assertTrue(any("نادیده" in w for w in res["warnings"]))
         eff = self.effective()
-        self.assertEqual(eff["user1"], ("3", "single"))
-        self.assertEqual(eff["user5"], ("5", "override"))
+        self.assertEqual(eff["user1"], ("3", "global_client"))
+        self.assertEqual(eff["user5"], ("5", "global_client"))
         self.assertEqual(eff["user4"], ("2", "scope"))
         db = sqlite3.connect(DB)
         mismatched = db.execute("select count(*) from xui_factor_rule_clients rc join client_traffics c on c.id = rc.traffic_id "
@@ -1197,7 +1283,7 @@ class BackupTest(PanelTest):
         self.assertTrue(os.path.isfile(res["backup"]))
         status, data = self.c.post("/api/backups/restore", {"name": os.path.basename(res["backup"])})
         self.assertEqual(status, 200, data)
-        self.assertEqual(self.effective()["user1"], ("3", "single"))
+        self.assertEqual(self.effective()["user1"], ("3", "global_client"))
 
     def test_uninstall_endpoint(self):
         self.assertEqual(self.c.post("/api/actions/uninstall", {"mode": "web"})[0], 400)
@@ -1218,7 +1304,7 @@ class BackupTest(PanelTest):
         self.assertEqual(cli.run(["backup"]), 0)
         self.c.post("/api/actions/clear-all")
         self.assertEqual(cli.run(["restore", "latest", "--yes"]), 0)
-        self.assertEqual(self.effective()["user1"], ("3", "single"))
+        self.assertEqual(self.effective()["user1"], ("3", "global_client"))
 
 
 class OverlapTest(PanelTest):

@@ -474,7 +474,7 @@
       } });
       const rows = p.items.map((c) => {
         const [label, kind] = SOURCE[c.source] || [c.source, ''];
-        const own = c.global_client || c.source === 'single' || c.source === 'override' || c.source === 'override_idle' || (c.source === 'multi' && ['single', 'override'].includes(c.primary_source));
+        const own = c.global_client || ['single', 'override', 'override_idle'].includes(c.source) || (c.multi_factors || []).some((x) => x.source === 'single');
         const selection = { inbound_id: c.inbound_id, global: !!c.global_client };
         return h('tr', { class: selected.has(c.email) ? 'selected' : '' },
           h('td', {}, h('input', { type: 'checkbox', checked: selected.has(c.email), onchange: (e) => { e.target.checked ? selected.set(c.email, selection) : selected.delete(c.email); syncBulk(); e.target.closest('tr').classList.toggle('selected', e.target.checked); } })),
@@ -484,9 +484,8 @@
           h('td', {}, h('span', { class: 'tag ' + kind }, label), c.source === 'override' && c.base_factor ? h('span', { class: 'muted', style: 'margin-inline-start:6px' }, t('(پایه ×') + c.base_factor + ')') : null),
           h('td', {}, h('div', { class: 'actions' },
             h('button', { class: 'btn small', onclick: async () => {
-              const primarySource = c.source === 'multi' ? c.primary_source : c.source;
               const f = await askFactor((c.global_client ? t('ویرایش ضریب سراسری ') : t('ثبت ضریب سراسری برای ')) + c.email,
-                c.global_client ? (c.base_factor || c.factor) : '',
+                own && c.factor !== 'multiple' ? c.factor : '',
                 t('این ضریب برای تمام Inboundها و Nodeهای این کلاینت جایگزین ضریب Inbound می‌شود.'));
               if (!f) return;
               try { const r = await api('POST', '/api/clients/set', { items: [{ email: c.email, global: true }], factor: f }); summary(t('ثبت ضریب سراسری'), r); showFailures(t('خطا در ثبت ضریب'), r); await load(); } catch (e) { fail(e); }

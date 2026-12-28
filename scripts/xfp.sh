@@ -20,7 +20,7 @@ export XFP_CONFIG="$PANEL_CONF"
 export XFP_FACTOR_CONFIG="${XFP_FACTOR_CONFIG:-$CONF_DIR/config.json}"
 export XFP_FACTOR_BIN="${XFP_FACTOR_BIN:-$ROOT/usr/local/bin/xui-factor}"
 export XFP_FACTOR_UNIT="${XFP_FACTOR_UNIT:-$SYSTEMD_DIR/xui-factor.service}"
-XFP_FACTOR_MIN_VERSION="0.8.1"
+XFP_FACTOR_MIN_VERSION="0.8.2"
 export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 YES="${XFP_YES:-0}"          # 1 = never prompt, use defaults / flags
@@ -454,7 +454,7 @@ EOF
       3) read -r -p "Inbound ID(s) separated by space: " a; read -r -p "Factor (>= 1): " f; xpy set-inbound "$f" $a ;;
       4) read -r -p "Inbound ID(s) separated by space: " a; xpy remove-inbound $a ;;
       5) read -r -p "Search email (optional): " a; xpy clients ${a:+--query "$a"} ;;
-      6) read -r -p "Client email: " a; read -r -p "Inbound ID (optional): " b; read -r -p "Factor (>= 1): " f; xpy set-client "$a" $b "$f" ;;
+      6) read -r -p "Client email: " a; read -r -p "Factor (>= 1): " f; xpy set-client "$a" "$f" ;;
       7) read -r -p "Client email(s) separated by space: " a; xpy remove-client $a ;;
       8) xpy events ;;
       9) yesno "Remove EVERY factor?" n && xpy clear-all ;;
@@ -501,7 +501,7 @@ Factors (same features as the web panel):
   xfp set-inbound FACTOR ID [ID...]  factor for whole inbound(s)
   xfp remove-inbound ID [ID...]
   xfp clients [--page N --size N -q TEXT --inbound ID --filter factored|single|scope|override|none]
-  xfp set-client EMAIL [INBOUND_ID] FACTOR
+  xfp set-client EMAIL FACTOR          (applies to all of the client's inbounds)
   xfp remove-client EMAIL [EMAIL...]
   xfp events [--kind lifecycle|all|<type>] [--page N]
   xfp clear-all                      remove every factor

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-ENGINE_VERSION = "0.8.1"
+ENGINE_VERSION = "0.8.2"
 
 
 def make_fake_engine_package(parent: Path) -> tuple[Path, str]:
@@ -23,10 +23,10 @@ def make_fake_engine_package(parent: Path) -> tuple[Path, str]:
     binary.write_text(
         "#!/bin/sh\n"
         "case \"${1:-}\" in\n"
-        "  version|--version) echo 'XuiFactor 0.8.1' ;;\n"
-        "  --config) shift; [ \"${1:-}\" = '--config' ] && shift; echo 'XuiFactor 0.8.1' ;;\n"
+        "  version|--version) echo 'XuiFactor 0.8.2' ;;\n"
+        "  --config) shift; [ \"${1:-}\" = '--config' ] && shift; echo 'XuiFactor 0.8.2' ;;\n"
         "  doctor) echo 'doctor: ok' ;;\n"
-        "  *) echo 'XuiFactor 0.8.1 test fixture' ;;\n"
+        "  *) echo 'XuiFactor 0.8.2 test fixture' ;;\n"
         "esac\n",
         encoding="utf-8",
     )
@@ -76,13 +76,13 @@ def make_fake_engine_package(parent: Path) -> tuple[Path, str]:
 
 
 class ReleaseContractTests(unittest.TestCase):
-    def test_panel_version_is_163(self):
+    def test_panel_version_is_164(self):
         source = (ROOT / "xfpanel" / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn('__version__ = "1.6.3"', source)
+        self.assertIn('__version__ = "1.6.4"', source)
 
-    def test_installer_pins_factor_081_and_verifies_published_checksum(self):
+    def test_installer_pins_factor_082_and_verifies_published_checksum(self):
         source = (ROOT / "install.sh").read_text(encoding="utf-8")
-        self.assertIn('FACTOR_VERSION="0.8.1"', source)
+        self.assertIn('FACTOR_VERSION="0.8.2"', source)
         self.assertIn('XUI_FACTOR_REPO:-Mrignored/XuiFactor', source)
         self.assertIn('xui-factor_v${FACTOR_VERSION}_linux_${arch}.tar.gz.sha256', source)
         self.assertIn('sha256sum "$pkg"', source)
@@ -90,9 +90,9 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIn('scripts/install.sh', source)
         self.assertIn('restore_factor_snapshot', source)
 
-    def test_dashboard_health_check_requires_081_and_doctor(self):
+    def test_dashboard_health_check_requires_082_and_doctor(self):
         source = (ROOT / "scripts" / "xfp.sh").read_text(encoding="utf-8")
-        self.assertIn('XFP_FACTOR_MIN_VERSION="0.8.1"', source)
+        self.assertIn('XFP_FACTOR_MIN_VERSION="0.8.2"', source)
         self.assertIn('factor_engine_health_check', source)
         self.assertIn('"$XFP_FACTOR_BIN" --config "$XFP_FACTOR_CONFIG" doctor', source)
 
@@ -117,7 +117,7 @@ class ReleaseContractTests(unittest.TestCase):
             self.assertTrue(binary.is_file())
             version = subprocess.run([str(binary), "version"], text=True, capture_output=True, timeout=10)
             self.assertEqual(version.returncode, 0, version.stderr)
-            self.assertIn("XuiFactor 0.8.1", version.stdout)
+            self.assertIn("XuiFactor 0.8.2", version.stdout)
             self.assertEqual(json.loads((conf_dir / "config.json").read_text(encoding="utf-8")), config)
             self.assertTrue((stage_path / "etc" / "systemd" / "system" / "xui-factor.service").is_file())
 
@@ -143,7 +143,7 @@ class ReleaseContractTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
             version = subprocess.run([str(old), "version"], text=True, capture_output=True, timeout=10)
             self.assertEqual(version.returncode, 0, version.stderr)
-            self.assertIn("XuiFactor 0.8.1", version.stdout)
+            self.assertIn("XuiFactor 0.8.2", version.stdout)
             self.assertEqual(json.loads((conf_dir / "config.json").read_text(encoding="utf-8")), config)
 
 

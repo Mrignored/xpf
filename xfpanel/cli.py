@@ -117,11 +117,11 @@ def run(argv: Optional[List[str]] = None) -> int:
     p.add_argument("ids", nargs="+", type=int)
     p = sub.add_parser("remove-inbound", help="remove factor of inbound(s)")
     p.add_argument("ids", nargs="+", type=int)
-    p = sub.add_parser("set-client", help="set factor for a client")
+    p = sub.add_parser("set-client", help="set a client's own factor on all of its inbounds")
     p.add_argument("email")
-    p.add_argument("inbound_id", type=int, nargs="?")
+    p.add_argument("inbound_id", type=int, nargs="?", help="ignored; kept for old scripts")
     p.add_argument("factor")
-    p = sub.add_parser("remove-client", help="remove inbound-specific factor of client(s)")
+    p = sub.add_parser("remove-client", help="remove the client's own factor (inbound factors apply again)")
     p.add_argument("emails", nargs="+")
     p = sub.add_parser("set-global-client", help="set an email-wide factor across all inbounds and managed Nodes")
     p.add_argument("email")
@@ -197,9 +197,9 @@ def dispatch(args: argparse.Namespace, mgr: core.Manager) -> int:  # noqa: C901 
         return _report(mgr.bulk(args.ids, mgr.remove_inbound), "inbound factor removed")
     elif cmd == "set-client":
         result = mgr.set_client(args.email, args.inbound_id, args.factor)
-        print("client {} (inbound {}) factor {} via {}".format(result["email"], result["inbound_id"], result["factor"], result["mode"]))
+        print("client {} factor {} on all of its inbounds".format(result["email"], result["factor"]))
     elif cmd == "remove-client":
-        return _report(mgr.bulk(args.emails, mgr.remove_client), "inbound-specific client factor removed")
+        return _report(mgr.bulk(args.emails, mgr.remove_client), "client factor removed")
     elif cmd == "set-global-client":
         result = mgr.set_global_client(args.email, args.factor)
         print("global client {} factor {} (cleared inbound rules: {}, overrides: {})".format(

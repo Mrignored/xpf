@@ -262,8 +262,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
+            length = -1
+        if length < 0:
+            self.close_connection = True  # the body cannot be framed; never read it
             raise core.FactorError(tr("Content-Length نامعتبر است."))
         if length > MAX_BODY:
+            self.close_connection = True
             raise core.FactorError(tr("درخواست بیش از حد بزرگ است."), 413)
         if length == 0:
             return {}

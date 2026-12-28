@@ -1,3 +1,11 @@
+## v1.6.4 changes
+
+* **A client factor always wins:** a factor set on a client (panel, API or `xfp set-client EMAIL FACTOR`) applies to all of its inbounds on the Master and Nodes, whether or not the inbounds have factors. A client without one gets the inbound factor. Removing it returns the client to the inbound factor. Factor `1` exempts a client.
+* Fixed: after disabling and enabling factoring, some inbound factors stayed paused (engine `0.8.2`).
+* Fixed: restoring a backup turned an e-mail-wide client factor into a single-inbound one.
+* Security: a negative `Content-Length` is rejected, so a request can no longer exhaust server memory.
+* Purge and restore stop when the safety backup cannot be created.
+
 ## v1.6.3 changes
 
 * Fixes database lock-ups, high CPU and an unreachable 3x-ui panel after a few days of use (mostly with `legacy_owner`). The fix is in engine `0.8.1`, which this release installs.
@@ -75,7 +83,7 @@ Unattended: `... --yes --port 909 --username admin --password 'Pass#1234' --doma
 
 ## Features
 
-* Inbound factors (by inbound ID) and global per-client factors (e-mail across all inbounds/managed Nodes): set, edit, delete, bulk select, search and pagination. The legacy inbound-specific per-client factor command remains available for compatibility.
+* Inbound factors (by inbound ID) and global per-client factors (e-mail across all inbounds/managed Nodes): set, edit, delete, bulk select, search and pagination.
 * Dashboard (active factors, extra traffic counted, latest events), reports/audit log with filters. In v1.5.1, the initial dashboard no longer waits for the large traffic audit aggregation; impact metrics load separately, the aggregate uses one pass, recent non-traffic events are selected from a bounded 512-row tail, and factored-client counts use SQL aggregation.
 * Backup & restore (small factor-only backups, full database copy, download/upload), safe restore onto another server (clients matched by e-mail).
 * Maintenance: disable/enable globally, clear all factors, remove the factor records from the database, remove only the web panel or everything.

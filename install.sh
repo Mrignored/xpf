@@ -110,7 +110,7 @@ bootstrap_online() {
 # Pin the matching engine release. The repository can be overridden for a private fork.
 # The installer downloads both the package and its published .sha256 sidecar before
 # touching the existing engine. XFP_FACTOR_PACKAGE/XFP_FACTOR_SHA256 are test hooks.
-FACTOR_VERSION="0.8.1"
+FACTOR_VERSION="0.8.2"
 FACTOR_REPO="${XUI_FACTOR_REPO:-Mrignored/XuiFactor}"
 FACTOR_RELEASE="https://github.com/${FACTOR_REPO}/releases/download/v${FACTOR_VERSION}"
 
@@ -183,7 +183,7 @@ install_factor() {   # install_factor [only-if-different]
     if [ -f "$SYSTEMD_DIR/xui-factor.service" ]; then
       info "xui-factor $installed is already installed; preserving its current service state"
       return 0
-    elif version_at_least "$installed" "0.8.2"; then
+    elif version_at_least "$installed" "0.8.3"; then
       die "xui-factor $installed is newer than the pinned minimum, but its service unit is missing; refusing to replace it with $FACTOR_VERSION"
     fi
   fi

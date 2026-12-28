@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       XUI_FACTOR_REPO: ${{ vars.XUI_FACTOR_REPO || 'Mrignored/XuiFactor' }}
-      XUI_FACTOR_VERSION: '0.8.1'
+      XUI_FACTOR_VERSION: '0.8.2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

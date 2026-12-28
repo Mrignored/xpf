@@ -324,8 +324,9 @@ def restore_backup(mgr: "core.Manager", ref: str, rebase: bool = True) -> Dict[s
             mgr._systemctl("stop", settings.FACTOR_SERVICE)
             try:
                 safety = create_backup(mgr, history=False, tag="pre-restore")["name"]
-            except core.FactorError:
-                safety = ""  # nothing to protect (tables did not exist)
+            except core.FactorError as exc:
+                if exc.status != 404:  # 404: tables did not exist, nothing to protect
+                    raise core.FactorError(tr("بکاپ ایمنی ساخته نشد، پس بازیابی انجام نشد: {}", exc.message), exc.status)
             summary = _apply(unpacked, rebase)
         finally:
             _rm(unpacked)
@@ -383,7 +384,8 @@ def _apply(unpacked: str, rebase: bool) -> Dict[str, Any]:
                             if table == "xui_factor_rule_clients" and rebase:
                                 row[idx["last_up"]], row[idx["last_down"]] = found[2], found[3]
                                 row[idx["rem_up"]] = row[idx["rem_down"]] = 0
-                        elif table == "xui_factor_rules" and row[idx["id"]] not in scope_rules:
+                        elif table == "xui_factor_rules" and row[idx["id"]] not in scope_rules and row[idx["inbound_id"]]:
+                            # inbound_id 0/NULL is an Email-wide client factor and must stay one.
                             found = clients.get(row[idx["email"]])
                             if found is not None:
                                 row[idx["inbound_id"]] = found[1]
