@@ -1,3 +1,11 @@
+## v1.6.5 changes
+
+* **New panel design:** a fixed, labelled sidebar; a dashboard that shows each inbound's factor; the Vazirmatn font bundled with the panel; light and dark themes.
+* **Phones:** bottom navigation, and tables shown as stacked blocks without sideways scrolling.
+* **Client factors:** the priority order is shown on the page, differing per-inbound factors are listed, and bulk buttons appear only after a selection.
+* **Maintenance:** split into four tabs. Clicking `DELETE` copies it (also over plain HTTP).
+* The engine stays at `0.8.2`; factors and the database are unchanged.
+
 ## v1.6.4 changes
 
 * **A client factor always wins:** a factor set on a client (panel, API or `xfp set-client EMAIL FACTOR`) applies to all of its inbounds on the Master and Nodes, whether or not the inbounds have factors. A client without one gets the inbound factor. Removing it returns the client to the inbound factor. Factor `1` exempts a client.

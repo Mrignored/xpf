@@ -78,7 +78,7 @@ def make_fake_engine_package(parent: Path) -> tuple[Path, str]:
 class ReleaseContractTests(unittest.TestCase):
     def test_panel_version_is_164(self):
         source = (ROOT / "xfpanel" / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn('__version__ = "1.6.4"', source)
+        self.assertIn('__version__ = "1.6.5"', source)
 
     def test_installer_pins_factor_082_and_verifies_published_checksum(self):
         source = (ROOT / "install.sh").read_text(encoding="utf-8")

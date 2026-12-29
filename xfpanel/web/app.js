@@ -47,6 +47,10 @@
     sun: [['circle', { cx: 12, cy: 12, r: 5 }], ['path', { d: 'M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42' }]],
     moon: [['path', { d: 'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z' }]],
     globe: [['circle', { cx: 12, cy: 12, r: 10 }], ['path', { d: 'M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z' }]],
+    more: [['path', { d: 'M4 6h16M4 12h16M4 18h16' }]],
+    copy: [['rect', { x: 9, y: 9, width: 12, height: 12, rx: 2 }], ['path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }]],
+    check: [['polyline', { points: '20 6 9 17 4 12' }]],
+    eye: [['path', { d: 'M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z' }], ['circle', { cx: 12, cy: 12, r: 3 }]],
     logout: [['path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }], ['polyline', { points: '16 17 21 12 16 7' }], ['line', { x1: 21, y1: 12, x2: 9, y2: 12 }]],
   };
   const icon = (name) => {
@@ -76,14 +80,14 @@
   const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString(LANG === 'en' ? 'en-GB' : 'fa-IR') : '—');
 
   const SOURCE = {
-    single: [t('ضریب اختصاصی اینباندی کلاینت'), 'ok'],
-    global_client: [t('ضریب سراسری کلاینت'), 'ok'],
+    single: [t('ضریب قدیمی کلاینت روی اینباند'), 'info'],
+    global_client: [t('ضریب خود کلاینت'), 'ok'],
     scope: [t('ضریب اینباند'), ''],
-    override: [t('اختصاصی (روی ضریب دیگر)'), 'ok'],
-    override_idle: [t('اختصاصی (بدون پوشش فعال)'), 'warn'],
-    multi: [t('چند ضریب روی نودها'), 'ok'],
+    override: [t('قدیمی (روی ضریب دیگر)'), 'info'],
+    override_idle: [t('قدیمی (بدون پوشش فعال)'), 'warn'],
+    multi: [t('ضریب متفاوت در اینباندها'), 'info'],
     excluded: [t('مستثنی از ضریب'), 'warn'],
-    none: ['—', ''],
+    none: [t('بدون ضریب'), ''],
   };
   const EVENT_LABEL = {
     rule_enabled: t('فعال‌سازی قانون'), rule_disabled: t('غیرفعال‌سازی قانون'), rule_paused: t('توقف قانون'),
@@ -125,7 +129,14 @@
 
   const modal = ({ title, body, actions }) => new Promise((resolve) => {
     const close = (v) => { overlay.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
-    const onKey = (e) => { if (e.key === 'Escape') close(null); };
+    const onKey = (e) => {
+      if (e.key === 'Escape') close(null);
+      // Enter in a text field confirms, but only for ordinary dialogs, never for destructive ones.
+      else if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') {
+        const ok = foot.querySelector('button');
+        if (ok && ok.classList.contains('primary')) { e.preventDefault(); ok.click(); }
+      }
+    };
     const foot = h('div', { class: 'foot' }, actions.map((a) => h('button', {
       class: 'btn ' + (a.kind || ''), type: 'button',
       onclick: () => {
@@ -138,7 +149,7 @@
       h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' }, h('h2', {}, title), body, foot));
     document.body.append(overlay);
     document.addEventListener('keydown', onKey);
-    const first = overlay.querySelector('input,select,button.primary,button');
+    const first = overlay.querySelector('input,select') || overlay.querySelector('button');
     if (first) first.focus();
   });
   const confirmBox = (text, { danger = false, ok = t('تأیید') } = {}) =>
@@ -182,9 +193,61 @@
       sizeSel);
   };
   const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-  const factorBadge = (factor, st, multi) => (factor
-    ? h('span', { class: 'tag factor', title: multi && multi.length ? multi.map((x) => 'Node ' + x.node_id + ' / Inbound ' + x.inbound_id + ': ×' + x.factor).join('\n') : '' }, factor === 'multiple' ? t('چندگانه') : '×' + factor + (st === 'paused' ? ' ⏸' : ''))
-    : h('span', { class: 'muted' }, '—'));
+  const factorBadge = (factor, st, multi) => {
+    if (factor === 'multiple' && multi && multi.length) {
+      return h('span', { class: 'parts' }, multi.slice(0, 4).map((x) => h('span', { class: 'part' },
+        (x.node_id ? t('نود ') + x.node_id + t('، ') : '') + t('اینباند ') + x.inbound_id,
+        h('span', { class: 'tag factor' }, '×' + x.factor))), multi.length > 4 ? h('span', { class: 'part' }, '+' + (multi.length - 4)) : null);
+    }
+    if (!factor) return h('span', { class: 'muted' }, '—');
+    return h('span', { class: 'parts' },
+      h('span', { class: 'tag factor' }, factor === 'multiple' ? t('چندگانه') : '×' + factor),
+      st === 'paused' ? h('span', { class: 'tag warn' }, t('متوقف')) : null);
+  };
+  const ltr = (value) => h('bdi', { dir: 'ltr' }, value);
+  // a table cell that keeps its column name, so rows can stack into blocks on a phone
+  const td = (label, attrs, ...kids) => h('td', Object.assign({ 'data-label': label }, attrs), ...kids);
+  const checkHead = (box) => h('th', { class: 'check', 'data-label': t('انتخاب همه') }, box);
+  const pageHead = (title, text, ...actions) => h('header', { class: 'page-head' },
+    h('div', {}, h('h1', {}, title), text ? h('p', {}, text) : null),
+    actions.length ? h('div', { class: 'head-actions' }, actions) : null);
+  const onEnter = (button, ...inputs) => inputs.forEach((el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') button.click(); }));
+  const brand = () => h('div', { class: 'brand' }, h('i', { class: 'mark' }, '×'), h('span', {}, 'XuiFactor'));
+
+  // The panel is often served over plain HTTP, where navigator.clipboard does not exist, so there is a fallback.
+  const copyText = async (value, host) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(value); return true; }
+    } catch (e) { /* permission refused: try the old way */ }
+    const area = h('textarea', { class: 'copy-helper', readonly: true, value });
+    host.append(area);
+    let ok = false;
+    try { area.select(); area.setSelectionRange(0, value.length); ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    area.remove();
+    return !!ok;
+  };
+  const copyChip = (word, target) => {
+    const mark = h('span', {}, icon('copy'));
+    const hint = h('small', {}, t('کپی'));
+    let timer = null;
+    const chip = h('button', { class: 'copy-chip', type: 'button', title: t('برای کپی کلیک کنید'), onclick: async () => {
+      const ok = await copyText(word, chip);
+      chip.classList.toggle('done', ok);
+      clear(mark).append(icon(ok ? 'check' : 'copy'));
+      hint.textContent = ok ? t('کپی شد') : t('کپی نشد، دستی تایپ کنید');
+      target.focus();
+      clearTimeout(timer);
+      timer = setTimeout(() => { chip.classList.toggle('done', false); clear(mark).append(icon('copy')); hint.textContent = t('کپی'); }, 2500);
+    } }, h('code', {}, word), mark, hint);
+    return chip;
+  };
+  // "To confirm, type DELETE": the word itself is a button that copies it.
+  const confirmField = () => {
+    const input = h('input', { class: 'ltr', placeholder: t('اینجا تایپ یا جای‌گذاری کنید'), autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
+    const el = h('div', { class: 'field' },
+      h('div', { class: 'lbl confirm-line' }, t('برای تأیید،'), copyChip('DELETE', input), t('را تایپ کنید')), input);
+    return { el, input, ok: () => input.value.trim() === 'DELETE' };
+  };
 
   // -------------------------------------------------------------------- state
   const state = { user: null, timer: null, impactLoadId: 0 };
@@ -205,28 +268,38 @@
         boot();
       } catch (ex) { err.textContent = ex.message; pass.value = ''; }
     };
+    user.setAttribute('aria-label', t('نام کاربری'));
+    pass.setAttribute('aria-label', t('رمز عبور'));
+    const reveal = h('button', { type: 'button', title: t('نمایش رمز'), 'aria-label': t('نمایش رمز'), onclick: () => {
+      pass.type = pass.type === 'password' ? 'text' : 'password'; pass.focus();
+    } }, icon('eye'));
+    const themeBtn = h('button', { class: 'btn small quiet', type: 'button', onclick: () => setTheme(currentTheme() === 'dark' ? 'light' : 'dark') }, t('روشن / تیره'));
     clear(root).append(h('div', { class: 'login' }, h('div', { class: 'card' },
-      h('h1', {}, 'XuiFactor'), h('p', { class: 'muted', style: 'text-align:center' }, t('ورود به پنل مدیریت ضریب مصرف')),
-      h('form', { onsubmit: submit }, h('div', { class: 'field' }, user), h('div', { class: 'field' }, pass), err,
-        h('button', { class: 'btn primary', style: 'width:100%', type: 'submit' }, t('ورود'))))));
+      h('i', { class: 'mark' }, '×'), h('h1', {}, 'XuiFactor'), h('p', {}, t('ورود به پنل مدیریت ضریب مصرف')),
+      h('form', { onsubmit: submit }, h('div', { class: 'field' }, user), h('div', { class: 'field pass-field' }, pass, reveal), err,
+        h('button', { class: 'btn primary', type: 'submit' }, t('ورود')))),
+      h('div', { class: 'login-tools' }, h('button', { class: 'btn small quiet', type: 'button', onclick: switchLanguage }, LANG === 'en' ? 'فارسی' : 'English'), themeBtn)));
     user.focus();
   };
 
   // ------------------------------------------------------------------- layout
   const ROUTES = [
-    ['dashboard', t('داشبورد'), viewDashboard],
-    ['inbounds', t('ضریب اینباندها'), viewInbounds],
-    ['clients', t('ضریب کلاینت‌ها'), viewClients],
-    ['events', t('بررسی و گزارش'), viewEvents],
-    ['backup', t('بکاپ و بازیابی'), viewBackup],
-    ['maintenance', t('نگهداری و حذف'), viewMaintenance],
-    ['account', t('حساب کاربری'), viewAccount],
+    ['dashboard', t('داشبورد'), viewDashboard, t('داشبورد')],
+    ['inbounds', t('ضریب اینباندها'), viewInbounds, t('اینباندها')],
+    ['clients', t('ضریب کلاینت‌ها'), viewClients, t('کلاینت‌ها')],
+    ['events', t('بررسی و گزارش'), viewEvents, t('گزارش')],
+    ['backup', t('بکاپ و بازیابی'), viewBackup, t('بکاپ')],
+    ['maintenance', t('نگهداری و حذف'), viewMaintenance, t('نگهداری')],
+    ['account', t('حساب کاربری'), viewAccount, t('حساب')],
   ];
   const boot = () => {
     const main = h('main', { class: 'main' });
-    const nav = h('nav', { class: 'nav' }, ROUTES.map(([id, label]) =>
-      h('a', { href: '#/' + id, 'data-id': id, title: label }, icon(id), h('span', { class: 'label' }, label))));
-    const themeLabel = h('span', { class: 'label' });
+    const layout = h('div', { class: 'layout' });
+    const menu = (open) => layout.classList.toggle('open', open);
+    const links = [];
+    const link = (id, title, text) => { const a = h('a', { href: '#/' + id, 'data-id': id, title, onclick: () => menu(false) }, icon(id), h('span', {}, text)); links.push(a); return a; };
+    const nav = h('nav', { class: 'nav' }, ROUTES.map(([id, label]) => link(id, label, label)));
+    const themeLabel = h('span');
     const themeIcon = h('span', { style: 'display:inline-flex' });
     const themeBtn = h('button', { class: 'side-btn', type: 'button', title: t('تغییر تم'), onclick: () => { setTheme(currentTheme() === 'dark' ? 'light' : 'dark'); paintTheme(); } }, themeIcon, themeLabel);
     const paintTheme = () => {
@@ -235,18 +308,24 @@
       themeLabel.textContent = dark ? t('حالت روز') : t('حالت شب');
     };
     paintTheme();
-    const langBtn = h('button', { class: 'side-btn', type: 'button', title: 'Language / زبان', onclick: switchLanguage }, icon('globe'), h('span', { class: 'label' }, LANG === 'en' ? 'فارسی' : 'English'));
-    clear(root).append(h('div', { class: 'layout' },
-      h('div', { class: 'sider-wrap' }, h('aside', { class: 'sider' },
-        h('div', { class: 'brand' }, h('i', {}, '×'), h('span', { class: 'label' }, 'XuiFactor')), nav,
-        h('div', { class: 'side-foot' }, h('div', { class: 'side-user label' }, state.user), langBtn, themeBtn,
-          h('button', { class: 'side-btn', type: 'button', onclick: logout, title: t('خروج') }, icon('logout'), h('span', { class: 'label' }, t('خروج')))))),
-      main));
+    const langBtn = h('button', { class: 'side-btn', type: 'button', title: 'Language / زبان', onclick: switchLanguage }, icon('globe'), h('span', {}, LANG === 'en' ? 'فارسی' : 'English'));
+    const openMenu = () => menu(!layout.classList.contains('open'));
+    const tabbar = h('nav', { class: 'tabbar' }, ROUTES.slice(0, 4).map(([id, label, , short]) => link(id, label, short)),
+      h('button', { type: 'button', onclick: openMenu }, icon('more'), h('span', {}, t('بیشتر'))));
+    put(clear(layout),
+      h('header', { class: 'topbar' }, brand(), h('button', { class: 'btn small quiet', type: 'button', title: t('منو'), 'aria-label': t('منو'), onclick: openMenu }, icon('more'))),
+      h('aside', { class: 'sider' }, brand(), nav,
+        h('div', { class: 'side-foot' }, h('div', { class: 'side-user' }, state.user), langBtn, themeBtn,
+          h('button', { class: 'side-btn', type: 'button', onclick: logout, title: t('خروج') }, icon('logout'), h('span', {}, t('خروج'))))),
+      h('div', { class: 'scrim', onclick: () => menu(false) }),
+      main, tabbar);
+    clear(root).append(layout);
     const render = () => {
       clearInterval(state.timer);
       const id = (location.hash.replace('#/', '') || 'dashboard');
       const route = ROUTES.find((r) => r[0] === id) || ROUTES[0];
-      nav.querySelectorAll('a').forEach((a) => a.classList.toggle('active', a.dataset.id === route[0]));
+      links.forEach((a) => a.classList.toggle('active', a.dataset.id === route[0]));
+      menu(false);
       clear(main);
       route[2](main).catch(fail);
     };
@@ -308,44 +387,59 @@
     } }, t('بررسی بروزرسانی'));
     // passive check (server-cached for hours); a failure here stays silent
     api('GET', '/api/update/check').then((u) => { state.update = u; paintUpdate(u, false); }).catch(() => {});
-    main.append(h('h1', {}, t('داشبورد')), body);
+    main.append(pageHead(t('داشبورد'), null, checkBtn, h('button', { class: 'btn small', onclick: () => load().catch(fail) }, t('بروزرسانی'))), body);
+    const rateRow = (i) => h('li', { class: 'rate' + (i.factor ? '' : ' plain') },
+      h('span', { class: 'rate-x' }, ltr(i.factor === 'multiple' ? '…' : '×' + (i.factor || '1'))),
+      h('span', { class: 'rate-name' },
+        h('strong', {}, i.remark || t('اینباند ') + i.id),
+        h('span', { class: 'muted' }, t('اینباند ') + i.id + t('، ') + i.protocol + ':' + i.port,
+          i.state === 'paused' ? h('span', { class: 'tag warn after' }, t('متوقف')) : null,
+          i.enable ? null : h('span', { class: 'tag bad after' }, t('غیرفعال')))),
+      h('span', { class: 'rate-count' }, num(i.clients) + t(' کلاینت')));
     const load = async () => {
-      const d = await api('GET', '/api/overview');
+      const [d, ib] = await Promise.all([api('GET', '/api/overview'), api('GET', '/api/inbounds?page=1&size=50').catch(() => null)]);
       const svc = d.service;
       const svcBadge = h('span', { class: 'tag ' + (svc.active === 'active' ? 'ok' : svc.active === 'unknown' ? 'warn' : 'bad') },
         svc.active === 'active' ? t('سرویس فعال') : svc.active === 'unknown' ? t('وضعیت سرویس نامشخص') : t('سرویس غیرفعال'));
-      const stat = (label, value, sub) => h('div', { class: 'stat' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub ? h('div', { class: 'sub' }, sub) : null);
-      const metric = (label, value, sub) => {
+      const stat = (label, value, sub) => {
         const valueNode = h('div', { class: 'value' }, value);
-        const subNode = h('div', { class: 'sub' }, sub);
+        const subNode = h('div', { class: 'sub' }, sub || '');
         return { el: h('div', { class: 'stat' }, h('div', { class: 'label' }, label), valueNode, subNode), valueNode, subNode };
       };
-      const impactMetric = metric(t('ترافیک اضافه محاسبه‌شده'), '…', t('در حال بررسی…'));
-      const lastAppliedMetric = metric(t('آخرین اعمال'), '…', t('در حال بررسی…'));
+      const impactMetric = stat(t('ترافیک اضافه محاسبه‌شده'), '…', t('در حال بررسی…'));
+      const lastAppliedMetric = stat(t('آخرین اعمال'), '…', t('در حال بررسی…'));
+      lastAppliedMetric.valueNode.className = 'value text';
+      const rates = ib ? ib.items : [];
       put(clear(body),
         d.backend !== 'sqlite' ? h('div', { class: 'note warn' }, t('دیتابیس PostgreSQL شناسایی شد؛ پنل وب فقط SQLite را پشتیبانی می‌کند.')) : null,
         !d.tables ? h('div', { class: 'note warn' }, t('جدول‌های فاکتور در دیتابیس وجود ندارد (فاکتور حذف شده یا هنوز ضریبی ثبت نشده است). با ثبت اولین ضریب ساخته می‌شود.')) : null,
         svc.active === 'inactive' || svc.active === 'failed' ? h('div', { class: 'note warn' }, t('سرویس فاکتور اجرا نمی‌شود؛ تا زمانی که فعال نشود ضریبی روی ترافیک اعمال نخواهد شد. از بخش «نگهداری» فعالش کنید.')) : null,
         updateBox,
-        h('div', { class: 'row' }, svcBadge, h('span', { class: 'muted' }, t('نسخه پنل ') + d.version), checkBtn, h('span', { class: 'grow' }),
-          h('button', { class: 'btn small', onclick: () => load().catch(fail) }, t('بروزرسانی'))),
-        h('div', { class: 'grid' },
-          stat(t('ضریب اینباند (فعال)'), num(d.inbound_scopes_active), d.inbound_scopes_paused ? num(d.inbound_scopes_paused) + t(' متوقف') : null),
-          stat(t('ضریب سراسری'), num(d.global_scopes)),
-          stat(t('ضریب اختصاصی کلاینت'), num(d.client_rules_active + d.overrides_active), d.client_rules_paused ? num(d.client_rules_paused) + t(' متوقف') : null),
-          stat(t('کلاینت‌های دارای ضریب'), num(d.factored_clients), t('از ') + num(d.clients_total) + t(' کلاینت')),
-          stat(t('کلاینت‌های تحت پایش'), num(d.tracked_clients)),
+        h('div', { class: 'status-line' }, svcBadge, h('span', { class: 'muted' }, t('نسخه پنل ') + d.version)),
+        h('section', { class: 'card' },
+          h('div', { class: 'panel-head' }, h('h2', {}, t('ضریب هر اینباند')), h('a', { href: '#/inbounds' }, t('تغییر ضریب‌ها'))),
+          h('p', {}, t('کلاینتی که ضریب خودش را دارد، از این اعداد پیروی نمی‌کند.')),
+          rates.length ? h('ul', { class: 'rates' }, rates.map(rateRow)) : h('div', { class: 'empty' }, t('اینباندی پیدا نشد.')),
+          ib && ib.total > rates.length ? h('a', { href: '#/inbounds' }, t('دیدن همه‌ی اینباندها')) : null),
+        h('div', { class: 'stats' },
           impactMetric.el,
+          stat(t('کلاینت‌های دارای ضریب'), num(d.factored_clients), t('از ') + num(d.clients_total) + t(' کلاینت')).el,
+          stat(t('ضریب اختصاصی کلاینت'), num(d.client_rules_active + d.overrides_active), d.client_rules_paused ? num(d.client_rules_paused) + t(' متوقف') : '').el,
+          stat(t('ضریب اینباند (فعال)'), num(d.inbound_scopes_active), [
+            d.inbound_scopes_paused ? num(d.inbound_scopes_paused) + t(' متوقف') : '',
+            d.global_scopes ? t('ضریب سراسری') + ': ' + num(d.global_scopes) : ''].filter(Boolean).join(t('، '))).el,
+          stat(t('کلاینت‌های تحت پایش'), num(d.tracked_clients)).el,
           lastAppliedMetric.el),
-        h('div', { class: 'card' }, h('h2', {}, t('آخرین رویدادها')),
+        h('section', { class: 'card' }, h('div', { class: 'panel-head' }, h('h2', {}, t('آخرین رویدادها')), h('a', { href: '#/events' }, t('همه‌ی رویدادها'))),
           d.recent_events.length ? eventsTable(d.recent_events) : h('div', { class: 'empty' }, t('رویدادی ثبت نشده است.'))));
       const impactLoadId = ++state.impactLoadId;
       api('GET', '/api/overview/impact').then((impact) => {
         if (impactLoadId !== state.impactLoadId) return;
-        impactMetric.valueNode.textContent = bytes(impact.extra_bytes);
-        impactMetric.subNode.textContent = t('۲۴ ساعت اخیر: ') + bytes(impact.extra_bytes_24h);
+        impactMetric.valueNode.textContent = '';
+        impactMetric.valueNode.append(ltr(bytes(impact.extra_bytes)));
+        impactMetric.subNode.textContent = t('۲۴ ساعت اخیر: ') + '\u2066' + bytes(impact.extra_bytes_24h) + '\u2069';
         lastAppliedMetric.valueNode.textContent = impact.last_applied_at ? when(impact.last_applied_at) : '—';
-        lastAppliedMetric.subNode.textContent = num(impact.applications_24h) + t('بارهای اعمال‌شده در ۲۴ ساعت اخیر: ');
+        lastAppliedMetric.subNode.textContent = t('دفعات اعمال در ۲۴ ساعت اخیر: ') + num(impact.applications_24h);
       }).catch(() => {
         if (impactLoadId !== state.impactLoadId) return;
         impactMetric.valueNode.textContent = '—';
@@ -364,10 +458,12 @@
     const view = { page: 1, size: 25, q: '' };
     const selected = new Set();
     const list = h('div');
-    const idIn = h('input', { class: 'ltr', inputmode: 'numeric', placeholder: t('شناسه اینباند'), style: 'width:150px' });
-    const fIn = h('input', { class: 'ltr', inputmode: 'decimal', placeholder: t('ضریب مثلاً 1.5'), style: 'width:140px' });
+    const idIn = h('input', { class: 'ltr', inputmode: 'numeric', placeholder: t('شناسه اینباند'), 'aria-label': t('شناسه اینباند'), 'data-w': 'id' });
+    const fIn = h('input', { class: 'ltr', inputmode: 'decimal', placeholder: t('ضریب مثلاً 1.5'), 'aria-label': t('ضریب'), 'data-w': 'factor' });
     const search = h('input', { placeholder: t('جستجو (نام، پورت، پروتکل)'), class: 'grow', oninput: debounce((e) => { view.q = e.target.value; view.page = 1; load().catch(fail); }, 300) });
-    const bulkSet = h('button', { class: 'btn', disabled: true, onclick: async () => {
+    const bulkCount = h('strong');
+    const bulkBar = h('div', { class: 'bulk', hidden: true });
+    const bulkSet = h('button', { class: 'btn primary', disabled: true, onclick: async () => {
       const f = await askFactor(t('ثبت ضریب برای ') + selected.size + t(' اینباند'));
       if (!f) return;
       try { const r = await api('POST', '/api/inbounds/set', { ids: [...selected], factor: f }); summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r); selected.clear(); await load(); } catch (e) { fail(e); }
@@ -376,30 +472,39 @@
       if (!await confirmBox(t('ضریب ') + selected.size + t(' اینباند حذف شود؟ ضریب‌های اختصاصی کلاینت‌ها حفظ می‌شوند.'), { danger: true, ok: t('حذف') })) return;
       try { const r = await api('POST', '/api/inbounds/remove', { ids: [...selected] }); summary(t('حذف ضریب'), r); showFailures(t('خطا در حذف ضریب'), r); selected.clear(); await load(); } catch (e) { fail(e); }
     } }, t('حذف ضریب انتخاب‌شده‌ها'));
-    const syncBulk = () => { bulkSet.disabled = bulkDel.disabled = selected.size === 0; bulkSet.textContent = t('ثبت ضریب برای انتخاب‌شده‌ها') + (selected.size ? ' (' + selected.size + ')' : ''); };
+    const syncBulk = () => {
+      bulkSet.disabled = bulkDel.disabled = selected.size === 0;
+      bulkBar.hidden = selected.size === 0;
+      bulkCount.textContent = selected.size + t(' اینباند انتخاب شده');
+      bulkSet.textContent = t('ثبت ضریب برای انتخاب‌شده‌ها') + (selected.size ? ' (' + selected.size + ')' : '');
+    };
 
+    const addBtn = h('button', { class: 'btn primary', onclick: async () => {
+      const f = fIn.value.trim();
+      if (!idIn.value.trim() || !f) { toast(t('شناسه اینباند و ضریب را وارد کنید.'), 'bad'); return; }
+      try { const r = await api('POST', '/api/inbounds/set', { ids: [idIn.value.trim()], factor: f }); summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r); if (!r.failed.length) { idIn.value = ''; fIn.value = ''; } await load(); } catch (e) { fail(e); }
+    } }, t('ثبت ضریب'));
+    onEnter(addBtn, idIn, fIn);
     const addForm = h('div', { class: 'card' }, h('h2', {}, t('ثبت ضریب برای کل اینباند با شناسه')),
       h('p', {}, t('ضریب روی همه کلاینت‌های اینباند (و کلاینت‌هایی که بعداً اضافه می‌شوند) اعمال می‌شود.')),
-      h('div', { class: 'row' }, idIn, fIn, h('button', { class: 'btn primary', onclick: async () => {
-        const f = fIn.value.trim();
-        if (!idIn.value.trim() || !f) { toast(t('شناسه اینباند و ضریب را وارد کنید.'), 'bad'); return; }
-        try { const r = await api('POST', '/api/inbounds/set', { ids: [idIn.value.trim()], factor: f }); summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r); if (!r.failed.length) { idIn.value = ''; fIn.value = ''; } await load(); } catch (e) { fail(e); }
-      } }, t('ثبت ضریب'))));
+      h('div', { class: 'row form-row' }, idIn, fIn, addBtn));
 
     const load = async () => {
       const p = await api('GET', '/api/inbounds?' + query(view));
       const pageKeys = p.items.map((i) => i.id);
       const all = h('input', { type: 'checkbox', checked: pageKeys.length > 0 && pageKeys.every((k) => selected.has(k)), onchange: (e) => { pageKeys.forEach((k) => (e.target.checked ? selected.add(k) : selected.delete(k))); syncBulk(); load().catch(fail); } });
       const rows = p.items.map((i) => h('tr', { class: selected.has(i.id) ? 'selected' : '' },
-        h('td', {}, h('input', { type: 'checkbox', checked: selected.has(i.id), onchange: (e) => { e.target.checked ? selected.add(i.id) : selected.delete(i.id); syncBulk(); e.target.closest('tr').classList.toggle('selected', e.target.checked); } })),
-        h('td', { class: 'ltr' }, i.id), h('td', {}, i.remark || '—', i.enable ? null : h('span', { class: 'tag bad', style: 'margin-inline-start:6px' }, t('غیرفعال'))),
-        h('td', { class: 'ltr' }, i.protocol + ':' + i.port), h('td', {}, num(i.clients)),
-        h('td', {}, factorBadge(i.factor, i.state),
+        h('td', { class: 'check' }, h('input', { type: 'checkbox', 'aria-label': t('انتخاب'), checked: selected.has(i.id), onchange: (e) => { e.target.checked ? selected.add(i.id) : selected.delete(i.id); syncBulk(); e.target.closest('tr').classList.toggle('selected', e.target.checked); } })),
+        h('td', { class: 'title' }, i.remark || '—', i.enable ? null : h('span', { class: 'tag bad after' }, t('غیرفعال'))),
+        td(t('شناسه'), {}, ltr(i.id)),
+        td(t('پروتکل:پورت'), {}, ltr(i.protocol + ':' + i.port)),
+        td(t('کلاینت‌ها'), {}, num(i.clients)),
+        td(t('ضریب اینباند'), {}, h('span', {}, factorBadge(i.factor, i.state),
           i.factor && i.scope_clients === 0 && i.clients > 0
-            ? h('span', { class: 'tag warn', style: 'margin-inline-start:6px', title: t('این ضریب هیچ کلاینتی را پوشش نمی‌دهد چون کلاینت‌های این اینباند از قبل زیر ضریب اینباند دیگری هستند. حذفش کنید.') }, t('بی‌اثر (هم‌پوشان)'))
-            : null),
-        h('td', {}, i.client_rules + i.client_overrides ? num(i.client_rules + i.client_overrides) + t(' کلاینت') : '—'),
-        h('td', {}, h('div', { class: 'actions' },
+            ? h('span', { class: 'tag warn after', title: t('این ضریب هیچ کلاینتی را پوشش نمی‌دهد چون کلاینت‌های این اینباند از قبل زیر ضریب اینباند دیگری هستند. حذفش کنید.') }, t('بی‌اثر (هم‌پوشان)'))
+            : null)),
+        td(t('ضریب اختصاصی'), {}, i.client_rules + i.client_overrides ? num(i.client_rules + i.client_overrides) + t(' کلاینت') : '—'),
+        td(t('عملیات'), {}, h('div', { class: 'actions' },
           h('button', { class: 'btn small', onclick: async () => {
             const f = await askFactor(i.factor ? t('ویرایش ضریب اینباند ') + i.id : t('ثبت ضریب اینباند ') + i.id, i.factor || '');
             if (!f) return;
@@ -410,12 +515,14 @@
             try { const r = await api('POST', '/api/inbounds/remove', { ids: [i.id] }); summary(t('حذف ضریب'), r); showFailures(t('خطا در حذف ضریب'), r); selected.delete(i.id); await load(); } catch (e) { fail(e); }
           } }, t('حذف')) : null))));
       clear(list).append(
-        h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, all), [t('شناسه'), t('نام'), t('پروتکل:پورت'), t('کلاینت‌ها'), t('ضریب اینباند'), t('ضریب اختصاصی'), t('عملیات')].map((t) => h('th', {}, t)))),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'cards-table' }, h('thead', {}, h('tr', {}, checkHead(all), [t('نام'), t('شناسه'), t('پروتکل:پورت'), t('کلاینت‌ها'), t('ضریب اینباند'), t('ضریب اختصاصی'), t('عملیات')].map((x) => h('th', {}, x)))),
           h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 8, class: 'empty' }, t('اینباندی پیدا نشد.')))))),
         pager(p, (c) => { Object.assign(view, c); load().catch(fail); }));
       syncBulk();
     };
-    main.append(h('h1', {}, t('ضریب اینباندها')), addForm, h('div', { class: 'row' }, search, bulkSet, bulkDel), list);
+    put(bulkBar, bulkCount, bulkSet, bulkDel);
+    main.append(pageHead(t('ضریب اینباندها'), t('عددی که اینجا ثبت کنید، مصرف کلاینت‌های آن اینباند را ضرب می‌کند.')), addForm,
+      h('div', { class: 'row toolbar' }, search), list, bulkBar);
     await load();
   }
 
@@ -424,16 +531,18 @@
     const view = { page: 1, size: 25, q: '', inbound_id: '', state: 'all' };
     const selected = new Map(); // email -> { inbound_id, global }
     const list = h('div');
-    const mailIn = h('input', { class: 'ltr', placeholder: t('ایمیل کلاینت'), style: 'width:260px' });
-    const fIn = h('input', { class: 'ltr', inputmode: 'decimal', placeholder: t('ضریب مثلاً 1.5'), style: 'width:140px' });
+    const mailIn = h('input', { class: 'ltr', placeholder: t('ایمیل کلاینت'), 'aria-label': t('ایمیل کلاینت'), 'data-w': 'mail' });
+    const fIn = h('input', { class: 'ltr', inputmode: 'decimal', placeholder: t('ضریب مثلاً 1.5'), 'aria-label': t('ضریب'), 'data-w': 'factor' });
     const selectedItems = (global) => [...selected].map(([email, scope]) => global
       ? ({ email, global: true })
       : ({ email, inbound_id: scope.inbound_id, global: !!scope.global }));
-    const bulkSet = h('button', { class: 'btn', disabled: true, onclick: async () => {
-      const f = await askFactor(t('ثبت ضریب سراسری برای ') + selected.size + t(' کلاینت'));
+    const bulkCount = h('strong');
+    const bulkBar = h('div', { class: 'bulk', hidden: true });
+    const bulkSet = h('button', { class: 'btn primary', disabled: true, onclick: async () => {
+      const f = await askFactor(t('تعیین ضریب برای ') + selected.size + t(' کلاینت'));
       if (!f) return;
       try { const r = await api('POST', '/api/clients/set', { items: selectedItems(true), factor: f }); summary(t('ثبت ضریب'), r); showFailures(t('خطا در ثبت ضریب'), r); selected.clear(); await load(); } catch (e) { fail(e); }
-    } }, t('ثبت ضریب سراسری'));
+    } }, t('تعیین ضریب'));
     const bulkDel = h('button', { class: 'btn danger', disabled: true, onclick: async () => {
       if (!await confirmBox(t('ضریب اختصاصی ') + selected.size + t(' کلاینت حذف شود؟'), { danger: true, ok: t('حذف') })) return;
       try { const r = await api('POST', '/api/clients/remove', { items: selectedItems(false) }); summary(t('حذف ضریب'), r); showFailures(t('خطا در حذف ضریب'), r); selected.clear(); await load(); } catch (e) { fail(e); }
@@ -442,28 +551,36 @@
     const syncBulk = () => {
       const n = selected.size;
       bulkSet.disabled = bulkDel.disabled = clearSel.disabled = n === 0;
-      bulkSet.textContent = t('ثبت ضریب سراسری برای انتخاب‌شده‌ها') + (n ? ' (' + n + ')' : '');
+      bulkBar.hidden = n === 0;
+      bulkCount.textContent = n + t(' کلاینت انتخاب شده');
       bulkDel.textContent = t('حذف ضریب انتخاب‌شده‌ها') + (n ? ' (' + n + ')' : '');
     };
     const reload = debounce(() => load().catch(fail), 300);
-    const search = h('input', { class: 'grow', placeholder: t('جستجوی ایمیل'), oninput: (e) => { view.q = e.target.value; view.page = 1; reload(); } });
-    const ibFilter = h('input', { class: 'ltr', inputmode: 'numeric', placeholder: t('اینباند'), style: 'width:100px', oninput: (e) => { view.inbound_id = e.target.value.trim(); view.page = 1; reload(); } });
-    const stateSel = h('select', { onchange: (e) => { view.state = e.target.value; view.page = 1; load().catch(fail); } },
-      [['all', t('همه')], ['factored', t('دارای ضریب')], ['global_client', t('ضریب سراسری کلاینت')], ['single', t('ضریب اختصاصی اینباندی کلاینت')], ['scope', t('فقط ضریب اینباند')], ['override', t('اختصاصی روی اینباند')], ['none', t('بدون ضریب')], ['excluded', t('مستثنی')]]
+    const search = h('input', { class: 'grow', placeholder: t('جستجوی ایمیل'), 'aria-label': t('جستجوی ایمیل'), oninput: (e) => { view.q = e.target.value; view.page = 1; reload(); } });
+    const ibFilter = h('input', { class: 'ltr', inputmode: 'numeric', placeholder: t('شماره اینباند'), 'aria-label': t('شماره اینباند'), 'data-w': 'ib', oninput: (e) => { view.inbound_id = e.target.value.trim(); view.page = 1; reload(); } });
+    const stateSel = h('select', { 'aria-label': t('فیلتر وضعیت'), onchange: (e) => { view.state = e.target.value; view.page = 1; load().catch(fail); } },
+      [['all', t('همه کلاینت‌ها')], ['factored', t('دارای ضریب')], ['global_client', t('ضریب خود کلاینت')], ['scope', t('فقط ضریب اینباند')], ['none', t('بدون ضریب')], ['excluded', t('مستثنی')], ['single', t('ضریب قدیمی کلاینت روی اینباند')], ['override', t('قدیمی: اختصاصی روی اینباند')]]
         .map(([v, l]) => h('option', { value: v }, l)));
 
-    const addForm = h('div', { class: 'card' }, h('h2', {}, t('ضریب اختصاصی سراسری کلاینت')),
-      h('p', {}, t('این ضریب بر تمام Inboundها و تمام Nodeهای متصل به Master برای این ایمیل اعمال می‌شود و ضریب Inbound را نادیده می‌گیرد.')),
-      h('div', { class: 'row' }, mailIn, fIn, h('button', { class: 'btn primary', onclick: async () => {
-        const f = fIn.value.trim();
-        if (!mailIn.value.trim() || !f) { toast(t('ایمیل و ضریب را وارد کنید.'), 'bad'); return; }
-        try {
-          const r = await api('POST', '/api/clients/set', { items: [{ email: mailIn.value.trim(), global: true }], factor: f });
-          summary(t('ثبت ضریب سراسری'), r); showFailures(t('خطا در ثبت ضریب'), r);
-          if (!r.failed.length) { mailIn.value = ''; fIn.value = ''; }
-          await load();
-        } catch (e) { fail(e); }
-      } }, t('ثبت ضریب سراسری'))));
+    const step = (n, title, text) => h('li', {}, h('b', {}, n), h('span', {}, h('strong', {}, title), text));
+    const priority = h('ol', { class: 'priority', 'aria-label': t('کدام ضریب اعمال می‌شود') },
+      step(LANG === 'en' ? '1' : '۱', t('ضریب خود کلاینت'), t('اگر داشته باشد، روی همه‌ی اینباندها همین است')),
+      step(LANG === 'en' ? '2' : '۲', t('ضریب اینباند'), t('اگر کلاینت ضریب خودش را نداشته باشد')),
+      step(LANG === 'en' ? '3' : '۳', t('بدون ضریب'), t('مصرف همان مقدار واقعی حساب می‌شود')));
+    const addBtn = h('button', { class: 'btn primary', onclick: async () => {
+      const f = fIn.value.trim();
+      if (!mailIn.value.trim() || !f) { toast(t('ایمیل و ضریب را وارد کنید.'), 'bad'); return; }
+      try {
+        const r = await api('POST', '/api/clients/set', { items: [{ email: mailIn.value.trim(), global: true }], factor: f });
+        summary(t('ثبت ضریب کلاینت'), r); showFailures(t('خطا در ثبت ضریب'), r);
+        if (!r.failed.length) { mailIn.value = ''; fIn.value = ''; }
+        await load();
+      } catch (e) { fail(e); }
+    } }, t('ثبت ضریب کلاینت'));
+    onEnter(addBtn, mailIn, fIn);
+    const addForm = h('div', { class: 'card' }, h('h2', {}, t('ضریب برای یک کلاینت')),
+      h('p', {}, t('این ضریب روی همه‌ی اینباندها و نودهای متصل به Master اعمال می‌شود و ضریب اینباند را کنار می‌گذارد.')),
+      h('div', { class: 'row form-row' }, mailIn, fIn, addBtn));
 
     const load = async () => {
       const p = await api('GET', '/api/clients?' + query(view));
@@ -477,19 +594,20 @@
         const own = c.global_client || ['single', 'override', 'override_idle'].includes(c.source) || (c.multi_factors || []).some((x) => x.source === 'single');
         const selection = { inbound_id: c.inbound_id, global: !!c.global_client };
         return h('tr', { class: selected.has(c.email) ? 'selected' : '' },
-          h('td', {}, h('input', { type: 'checkbox', checked: selected.has(c.email), onchange: (e) => { e.target.checked ? selected.set(c.email, selection) : selected.delete(c.email); syncBulk(); e.target.closest('tr').classList.toggle('selected', e.target.checked); } })),
-          h('td', { class: 'ltr' }, c.email, c.enable ? null : h('span', { class: 'tag bad', style: 'margin-inline-start:6px' }, t('غیرفعال'))),
-          h('td', { class: 'ltr' }, (c.inbound_ids || [c.inbound_id]).join(', ')), h('td', { class: 'ltr' }, bytes((c.up || 0) + (c.down || 0))),
-          h('td', {}, factorBadge(c.factor, c.state, c.multi_factors)),
-          h('td', {}, h('span', { class: 'tag ' + kind }, label), c.source === 'override' && c.base_factor ? h('span', { class: 'muted', style: 'margin-inline-start:6px' }, t('(پایه ×') + c.base_factor + ')') : null),
-          h('td', {}, h('div', { class: 'actions' },
+          h('td', { class: 'check' }, h('input', { type: 'checkbox', 'aria-label': t('انتخاب'), checked: selected.has(c.email), onchange: (e) => { e.target.checked ? selected.set(c.email, selection) : selected.delete(c.email); syncBulk(); e.target.closest('tr').classList.toggle('selected', e.target.checked); } })),
+          h('td', { class: 'title' }, ltr(c.email), c.enable ? null : h('span', { class: 'tag bad after' }, t('غیرفعال'))),
+          td(t('ضریب مؤثر'), {}, factorBadge(c.factor, c.state, c.multi_factors)),
+          td(t('منبع ضریب'), {}, h('span', {}, h('span', { class: 'tag ' + kind }, label), c.source === 'override' && c.base_factor ? h('span', { class: 'muted after' }, t('(پایه ×') + c.base_factor + ')') : null)),
+          td(t('اینباند'), { class: 'half' }, ltr((c.inbound_ids || [c.inbound_id]).join(', '))),
+          td(t('مصرف'), { class: 'half end' }, ltr(bytes((c.up || 0) + (c.down || 0)))),
+          td(t('عملیات'), { class: 'row-actions' }, h('div', { class: 'actions' },
             h('button', { class: 'btn small', onclick: async () => {
-              const f = await askFactor((c.global_client ? t('ویرایش ضریب سراسری ') : t('ثبت ضریب سراسری برای ')) + c.email,
+              const f = await askFactor((c.global_client ? t('ویرایش ضریب کلاینت ') : t('تعیین ضریب کلاینت ')) + c.email,
                 own && c.factor !== 'multiple' ? c.factor : '',
-                t('این ضریب برای تمام Inboundها و Nodeهای این کلاینت جایگزین ضریب Inbound می‌شود.'));
+                t('این ضریب برای همه‌ی اینباندها و نودهای این کلاینت جای ضریب اینباند را می‌گیرد.'));
               if (!f) return;
-              try { const r = await api('POST', '/api/clients/set', { items: [{ email: c.email, global: true }], factor: f }); summary(t('ثبت ضریب سراسری'), r); showFailures(t('خطا در ثبت ضریب'), r); await load(); } catch (e) { fail(e); }
-            } }, c.global_client ? t('ویرایش سراسری') : t('ضریب سراسری')),
+              try { const r = await api('POST', '/api/clients/set', { items: [{ email: c.email, global: true }], factor: f }); summary(t('ثبت ضریب کلاینت'), r); showFailures(t('خطا در ثبت ضریب'), r); await load(); } catch (e) { fail(e); }
+            } }, c.global_client ? t('ویرایش') : t('تعیین ضریب')),
             own ? h('button', { class: 'btn small danger', onclick: async () => {
               if (!await confirmBox(t('ضریب اختصاصی ') + c.email + t(' حذف شود؟'), { danger: true, ok: t('حذف') })) return;
               try { const target = c.global_client ? { email: c.email, global: true } : { email: c.email, inbound_id: c.inbound_id };
@@ -498,36 +616,38 @@
             } }, t('حذف')) : null)));
       });
       clear(list).append(
-        h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, all), [t('ایمیل'), t('اینباند'), t('مصرف'), t('ضریب مؤثر'), t('منبع ضریب'), t('عملیات')].map((t) => h('th', {}, t)))),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'cards-table clients-table' }, h('thead', {}, h('tr', {}, checkHead(all), [t('ایمیل'), t('ضریب مؤثر'), t('منبع ضریب'), t('اینباند'), t('مصرف'), t('عملیات')].map((x) => h('th', {}, x)))),
           h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 7, class: 'empty' }, t('کلاینتی پیدا نشد.')))))),
         pager(p, (c) => { Object.assign(view, c); load().catch(fail); }));
       syncBulk();
     };
-    main.append(h('h1', {}, t('ضریب کلاینت‌ها')), addForm,
-      h('div', { class: 'row' }, search, ibFilter, stateSel, bulkSet, bulkDel, clearSel), list);
+    put(bulkBar, bulkCount, bulkSet, bulkDel, clearSel);
+    main.append(pageHead(t('ضریب کلاینت‌ها'), null), priority, addForm,
+      h('div', { class: 'row toolbar' }, search, ibFilter, stateSel), list, bulkBar);
     await load();
   }
 
   // ------------------------------------------------------------------- events
   function eventsTable(items) {
-    return h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, [t('زمان'), t('نوع'), t('قانون'), t('کلاینت'), t('اینباند'), t('جزئیات')].map((t) => h('th', {}, t)))),
+    return h('div', { class: 'table-wrap' }, h('table', { class: 'cards-table' }, h('thead', {}, h('tr', {}, [t('نوع'), t('زمان'), t('کلاینت'), t('اینباند'), t('قانون'), t('جزئیات')].map((x) => h('th', {}, x)))),
       h('tbody', {}, items.map((e) => h('tr', {},
-        h('td', {}, when(e.created_at)), h('td', {}, EVENT_LABEL[e.type] || e.type), h('td', { class: 'ltr' }, e.rule_id || '—'),
-        h('td', { class: 'ltr' }, e.email || '—'), h('td', { class: 'ltr' }, e.inbound_id || '—'),
-        h('td', { class: 'wrap ltr' }, e.extra_bytes !== null ? 'extra ' + bytes(e.extra_bytes) : e.message))))));
+        h('td', { class: 'title' }, EVENT_LABEL[e.type] || e.type), td(t('زمان'), {}, when(e.created_at)),
+        td(t('کلاینت'), {}, ltr(e.email || '—')), td(t('اینباند'), {}, ltr(e.inbound_id || '—')), td(t('قانون'), {}, ltr(e.rule_id || '—')),
+        td(t('جزئیات'), { class: 'wrap' }, ltr(e.extra_bytes !== null ? 'extra ' + bytes(e.extra_bytes) : e.message)))))));
   }
   async function viewEvents(main) {
     const view = { page: 1, size: 25, kind: 'lifecycle', q: '' };
     const list = h('div');
-    const kindSel = h('select', { onchange: (e) => { view.kind = e.target.value; view.page = 1; load().catch(fail); } });
+    const kindSel = h('select', { 'aria-label': t('نوع'), onchange: (e) => { view.kind = e.target.value; view.page = 1; load().catch(fail); } });
     const search = h('input', { class: 'grow', placeholder: t('جستجو در جزئیات (ایمیل، شماره قانون، …)'), oninput: debounce((e) => { view.q = e.target.value; view.page = 1; load().catch(fail); }, 300) });
     const load = async () => {
       const p = await api('GET', '/api/events?' + query(view));
-      const opts = [['lifecycle', t('رویدادهای مدیریتی')], ['all', t('همه (شامل اعمال ترافیک)')]].concat(p.types.map((t) => [t, EVENT_LABEL[t] || t]));
+      const opts = [['lifecycle', t('رویدادهای مدیریتی')], ['all', t('همه (شامل اعمال ترافیک)')]].concat(p.types.map((x) => [x, EVENT_LABEL[x] || x]));
       clear(kindSel).append(...opts.map(([v, l]) => h('option', { value: v, selected: v === view.kind }, l)));
       clear(list).append(p.items.length ? eventsTable(p.items) : h('div', { class: 'card empty' }, t('رویدادی پیدا نشد.')), pager(p, (c) => { Object.assign(view, c); load().catch(fail); }));
     };
-    main.append(h('h1', {}, t('بررسی و گزارش رویدادها')), h('div', { class: 'row' }, kindSel, search, h('button', { class: 'btn', onclick: () => load().catch(fail) }, t('بروزرسانی'))), list);
+    main.append(pageHead(t('بررسی و گزارش رویدادها'), null, h('button', { class: 'btn small', onclick: () => load().catch(fail) }, t('بروزرسانی'))),
+      h('div', { class: 'row toolbar' }, search, kindSel), list);
     await load();
   }
 
@@ -597,16 +717,16 @@
 
     const load = async () => {
       const d = await api('GET', '/api/backups');
-      clear(info).append(h('div', { class: 'note' },
+      clear(info).append(h('div', { class: 'paths' },
         h('div', {}, t('بکاپ فاکتور روی سرور در این مسیر ذخیره می‌شود: '), h('code', {}, d.factor_dir)),
         h('div', {}, t('بکاپ کامل دیتابیس 3x-ui در این مسیر: '), h('code', {}, d.full_dir)),
-        h('div', { class: 'muted' }, t('برای بازیابی روی همین سرور هم می‌توانید از فهرست زیر استفاده کنید، یا از ترمینال: '), h('code', {}, 'xfp restore'))));
+        h('div', {}, t('برای بازیابی روی همین سرور هم می‌توانید از فهرست زیر استفاده کنید، یا از ترمینال: '), h('code', {}, 'xfp restore'))));
       const rows = d.items.map((b) => {
         const [label, kind] = KIND_LABEL[b.kind] || [b.kind, ''];
         const dl = '/api/backups/download?' + query({ kind: b.kind, name: b.name });
-        return h('tr', {}, h('td', { class: 'ltr' }, b.name), h('td', {}, h('span', { class: 'tag ' + kind }, label)),
-          h('td', { class: 'ltr' }, bytes(b.size)), h('td', {}, when(b.mtime)),
-          h('td', {}, h('div', { class: 'actions' },
+        return h('tr', {}, h('td', { class: 'title' }, ltr(b.name)), td(t('نوع'), {}, h('span', { class: 'tag ' + kind }, label)),
+          td(t('حجم'), {}, ltr(bytes(b.size))), td(t('تاریخ'), {}, when(b.mtime)),
+          td(t('عملیات'), {}, h('div', { class: 'actions' },
             h('a', { class: 'btn small', href: dl, download: b.name }, t('دانلود')),
             b.kind === 'factor' ? h('button', { class: 'btn small', onclick: () => confirmRestore(b.name, null) }, t('بازیابی')) : null,
             h('button', { class: 'btn small danger', onclick: async () => {
@@ -614,11 +734,11 @@
               try { await api('POST', '/api/backups/delete', { name: b.name, kind: b.kind }); toast(t('حذف شد.'), 'ok'); await load(); } catch (e) { fail(e); }
             } }, t('حذف')))));
       });
-      clear(list).append(h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, [t('فایل'), t('نوع'), t('حجم'), t('تاریخ'), t('عملیات')].map((t) => h('th', {}, t)))),
+      clear(list).append(h('div', { class: 'table-wrap' }, h('table', { class: 'cards-table' }, h('thead', {}, h('tr', {}, [t('فایل'), t('نوع'), t('حجم'), t('تاریخ'), t('عملیات')].map((x) => h('th', {}, x)))),
         h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { colspan: 5, class: 'empty' }, t('هنوز بکاپی ساخته نشده است.')))))));
     };
 
-    main.append(h('h1', {}, t('بکاپ و بازیابی')),
+    main.append(pageHead(t('بکاپ و بازیابی'), t('قبل از هر تغییر بزرگ یک بکاپ بگیرید.')),
       h('div', { class: 'card' }, h('h2', {}, t('ساخت بکاپ')),
         h('p', {}, t('بکاپ فاکتور فقط ضریب‌ها و مبنای مصرف را نگه می‌دارد و بسیار کوچک است. بکاپ کامل، کپی کل دیتابیس 3x-ui است (فاکتور هم داخلش هست) و برای بازیابی باید فایل دیتابیس را دستی جایگزین کنید.')),
         h('div', { class: 'row' },
@@ -627,20 +747,19 @@
             try { const r = await api('POST', '/api/backups/create', { history: histBox.checked }); toast(t('ذخیره شد: ') + r.path, 'ok'); await load(); } catch (e) { fail(e); }
             busy.textContent = '';
           } }, t('ساخت بکاپ فاکتور')),
-          h('label', {}, histBox, t(' شامل تاریخچه‌ی اعمال ترافیک (حجم زیاد)')),
-          h('span', { class: 'grow' }),
           h('button', { class: 'btn', onclick: async () => {
             busy.textContent = t('در حال کپی دیتابیس…');
             try { const r = await api('POST', '/api/backups/full', {}); toast(t('ذخیره شد: ') + r.path, 'ok'); await load(); } catch (e) { fail(e); }
             busy.textContent = '';
-          } }, t('بکاپ کامل دیتابیس 3x-ui')), busy)),
-      h('div', { class: 'card' }, h('h2', {}, t('انتقال به سرور دیگر')),
-        h('ol', {}, h('li', {}, t('روی سرور جدید 3x-ui (و دیتابیسش) را منتقل یا بازیابی کنید.')),
-          h('li', {}, t('همین پروژه را با install.sh نصب کنید.')),
-          h('li', {}, t('فایل بکاپ فاکتور را از همین صفحه دانلود کنید و در سرور جدید در بخش زیر رها کنید.'))),
-        h('p', {}, t('کلاینت‌ها با ایمیل تطبیق داده می‌شوند (شناسه‌ها می‌توانند فرق کنند). کلاینتی که در سرور جدید نیست نادیده گرفته می‌شود.'))),
+          } }, t('بکاپ کامل دیتابیس 3x-ui')), busy),
+        h('div', { class: 'row' }, h('label', { class: 'check' }, histBox, t(' شامل تاریخچه‌ی اعمال ترافیک (حجم زیاد)')))),
+      h('h2', { class: 'section-title' }, t('بکاپ‌های روی سرور')), list, info,
       h('div', { class: 'card' }, h('h2', {}, t('بازیابی از فایل روی سیستم شما')), zone, fileIn),
-      h('h2', {}, t('بکاپ‌های روی سرور')), info, list);
+      h('div', { class: 'card' }, h('h2', {}, t('انتقال به سرور دیگر')),
+        h('ol', { class: 'steps' }, h('li', {}, t('روی سرور جدید 3x-ui (و دیتابیسش) را منتقل یا بازیابی کنید.')),
+          h('li', {}, t('همین پروژه را با install.sh نصب کنید.')),
+          h('li', {}, t('فایل بکاپ فاکتور را از همین صفحه دانلود کنید و در سرور جدید در بخش بازیابی رها کنید.'))),
+        h('p', {}, t('کلاینت‌ها با ایمیل تطبیق داده می‌شوند (شناسه‌ها می‌توانند فرق کنند). کلاینتی که در سرور جدید نیست نادیده گرفته می‌شود.'))));
     await load();
   }
 
@@ -652,25 +771,25 @@
       try { const r = await api('POST', path, body || {}); toast(label + t(' انجام شد.'), 'ok'); if (r.output !== undefined) show(r.output); if (after) after(r); } catch (e) { fail(e); }
     };
     const purgeFlow = async () => {
-      const conf = h('input', { class: 'ltr', placeholder: 'DELETE', autocomplete: 'off' });
+      const conf = confirmField();
       const keep = h('input', { type: 'checkbox' });
       const v = await modal({ title: t('حذف کامل فاکتور از دیتابیس'), body: h('div', {},
         h('p', {}, t('همه جدول‌های xui_factor_* از دیتابیس x-ui حذف و سرویس xui-factor متوقف و حذف می‌شود. ترافیک ثبت‌شده‌ی قبلی تغییر نمی‌کند، اما ضریب‌ها دیگر اعمال نخواهند شد. قبل از حذف یک بکاپ گرفته می‌شود.')),
-        h('div', { class: 'field' }, h('label', {}, t('برای تأیید، DELETE را تایپ کنید')), conf),
-        h('label', {}, keep, t(' فایل سرویس حذف نشود (فقط جدول‌ها پاک شوند)'))),
-        actions: [{ label: t('حذف کامل'), kind: 'danger solid', run: () => (conf.value === 'DELETE' ? { remove_service: !keep.checked } : (toast(t('عبارت تأیید درست نیست.'), 'bad'), false)) },
+        conf.el,
+        h('label', { class: 'check' }, keep, t(' فایل سرویس حذف نشود (فقط جدول‌ها پاک شوند)'))),
+        actions: [{ label: t('حذف کامل'), kind: 'danger solid', run: () => (conf.ok() ? { remove_service: !keep.checked } : (toast(t('عبارت تأیید درست نیست.'), 'bad'), false)) },
           { label: t('انصراف'), value: null }] });
       if (!v) return;
       try { const r = await api('POST', '/api/actions/purge', { confirm: 'DELETE', remove_service: v.remove_service }); toast(t('حذف شد: ') + r.dropped.length + t(' جدول'), 'ok'); show(t('جدول‌های حذف‌شده:\n') + r.dropped.join('\n') + (r.backup ? '\n\n' + r.backup : '')); } catch (e) { fail(e); }
     };
     const uninstallFlow = async (mode) => {
-      const conf = h('input', { class: 'ltr', placeholder: 'DELETE', autocomplete: 'off' });
+      const conf = confirmField();
       const all = mode === 'all';
       const v = await modal({ title: all ? t('حذف کامل فاکتور و پنل وب') : t('حذف پنل وب'), body: h('div', {},
         h('p', {}, all ? t('رکوردهای فاکتور از دیتابیس پاک و سرویس xui-factor و پنل حذف می‌شود؛ ضریب‌ها دیگر اعمال نخواهند شد. قبل از آن یک بکاپ در پوشه‌ی بکاپ‌ها ذخیره می‌شود و بکاپ‌ها پاک نمی‌شوند.')
           : t('فقط پنل وب حذف می‌شود. سرویس xui-factor و ضریب‌ها دست‌نخورده می‌مانند و با دستور xfp قابل مدیریت‌اند.')),
-        h('div', { class: 'field' }, h('label', {}, t('برای تأیید، DELETE را تایپ کنید')), conf)),
-        actions: [{ label: t('حذف'), kind: 'danger solid', run: () => (conf.value === 'DELETE' ? true : (toast(t('عبارت تأیید درست نیست.'), 'bad'), false)) },
+        conf.el),
+        actions: [{ label: t('حذف'), kind: 'danger solid', run: () => (conf.ok() ? true : (toast(t('عبارت تأیید درست نیست.'), 'bad'), false)) },
           { label: t('انصراف'), value: null }] });
       if (!v) return;
       try {
@@ -707,14 +826,14 @@
     [['5s', '5s'], ['10s', '10s'], ['15s', '15s (' + t('پیشنهادی') + ')'], ['30s', '30s']].forEach(([v, label]) => pollSelect.append(h('option', { value: v }, label)));
     const retentionSelect = h('select', { class: 'ltr' });
     [['6h', '6h'], ['12h', '12h'], ['24h', '24h (' + t('پیشنهادی') + ')'], ['3d', '3d'], ['7d', '7d'], ['30d', '30d']].forEach(([v, label]) => retentionSelect.append(h('option', { value: v }, label)));
-    const storageSummary = h('pre', { class: 'muted' }, t('برای مشاهده آمار، تازه‌سازی را بزنید.'));
+    const storageSummary = h('div', { class: 'info-list' }, t('برای مشاهده آمار، تازه‌سازی را بزنید.'));
     const storageRefresh = h('button', { class: 'btn' }, t('تازه‌سازی آمار دیتابیس'));
     const storageSave = h('button', { class: 'btn primary' }, t('ذخیره تنظیمات نگهداری'));
-    const storageField = (label, control) => h('div', { class: 'field', style: 'flex:1;min-width:180px' }, h('label', {}, label), control);
+    const storageField = (label, control) => h('div', { class: 'field' }, h('label', {}, label), control);
     const storageCard = h('div', { class: 'card' },
       h('h2', {}, t('کنترل رشد دیتابیس فاکتور')),
       h('p', {}, t('هر بار اعمال ترافیک می‌تواند یک رویداد audit ثبت کند. فاصله Poll بیشتر، تعداد رویدادها را کاهش می‌دهد؛ نگهداری 24 ساعته، آمار 24 ساعت اخیر را حفظ می‌کند. پاکسازی فقط رویدادهای قدیمی را حذف می‌کند و شمارنده‌های مصرف 3x-ui را تغییر نمی‌دهد.')),
-      h('div', { class: 'row' }, storageField(t('فاصله بررسی ترافیک'), pollSelect), storageField(t('مدت نگهداری رویدادها'), retentionSelect)),
+      h('div', { class: 'fields' }, storageField(t('فاصله بررسی ترافیک'), pollSelect), storageField(t('مدت نگهداری رویدادها'), retentionSelect)),
       h('p', { class: 'muted' }, t('پاکسازی خودکار باید روشن بماند. ذخیره تنظیمات در صورت فعال بودن سرویس، آن را یک‌بار Restart می‌کند؛ ضریب‌ها و شمارنده‌ها تغییر نمی‌کنند.')),
       h('div', { class: 'row' }, [storageSave, storageRefresh]), storageSummary);
     const policySelect = h('select', { class: 'ltr' },
@@ -745,7 +864,7 @@
     const policyCard = h('div', { class: 'card' },
       h('h2', {}, t('سیاست تداخل چند اینباند')),
       h('p', {}, t('وقتی یک کلاینت روی چند Inbound در یک میزبان فیزیکی (سرور محلی یا یک Node) باشد و ضرایب مؤثر آن‌ها متفاوت باشد، موتور باید تصمیم بگیرد چگونه مصرف تجمیعی آن کلاینت را محاسبه کند.')),
-      h('div', { class: 'row' }, storageField(t('سیاست محاسبه'), policySelect), policySave),
+      h('div', { class: 'fields' }, storageField(t('سیاست محاسبه'), policySelect), policySave),
       policyHint, policyWarning,
       h('p', { class: 'muted' }, t('ذخیره، فقط سرویس xui-factor را در صورت فعال بودن Restart می‌کند؛ Xray و 3x-ui Restart نمی‌شوند و Ruleها و شمارنده‌های ثبت‌شده پاک یا بازنشانی نمی‌شوند.')));
     const refreshPolicy = async () => {
@@ -797,33 +916,47 @@
     };
     refreshStorage(false);
 
-    main.append(h('h1', {}, t('نگهداری و حذف')),
-      card(t('فعال / غیرفعال‌سازی کلی فاکتور'), t('غیرفعال‌سازی: همه ضریب‌ها متوقف (pause) و سرویس خاموش می‌شود؛ ضریب‌ها در دیتابیس می‌مانند. فعال‌سازی: سرویس روشن و ضریب‌ها از مصرف فعلی ادامه پیدا می‌کنند.'), [
-        h('button', { class: 'btn', onclick: async () => { if (await confirmBox(t('فاکتور به‌طور کامل غیرفعال شود؟'), { danger: true, ok: t('غیرفعال‌سازی') })) act(t('غیرفعال‌سازی'), '/api/actions/disable')(); } }, t('غیرفعال‌سازی کامل فاکتور')),
-        h('button', { class: 'btn primary', onclick: act(t('فعال‌سازی'), '/api/actions/enable') }, t('فعال‌سازی مجدد'))]),
-      h('div', { class: 'card' }, h('h2', {}, t('ضریب روی نودها')),
-        h('p', {}, t('در ساختار Master/Node فاکتور را فقط روی Master نصب و اجرا کنید. این گزینه فقط برای سناریوی خاصی است که پنل فعلی خودش Node باشد؛ فعال‌سازی آن روی Master باعث دوبار محاسبه شدن ترافیک می‌شود.')),
-        nodeStatus, h('div', { class: 'row' }, [nodeBtnOn, nodeBtnOff])),
-      policyCard,
-      storageCard,
-      card(t('پاکسازی همه ضریب‌ها'), t('همه ضریب‌های اینباند، کلاینت و سراسری حذف می‌شود. سرویس روشن می‌ماند و می‌توانید دوباره ضریب ثبت کنید.'), [
-        h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox(t('همه ضریب‌ها پاک شود؟ این کار قابل بازگشت نیست.'), { danger: true, ok: t('پاکسازی') })) act(t('پاکسازی ضریب‌ها'), '/api/actions/clear-all')(); } }, t('پاکسازی کل ضریب‌ها'))]),
-      card(t('پاکسازی رویدادهای تکراری'), t('رویدادهای «ثبت خودکار ردشد» (ناشی از ضریب‌های هم‌پوشان) حذف می‌شوند؛ ضریب‌ها و ترافیک دست نمی‌خورند.'), [
-        h('button', { class: 'btn', onclick: async () => {
-          if (!await confirmBox(t('رویدادهای تکراری حذف شوند؟'), { ok: t('حذف') })) return;
-          try { const r = await api('POST', '/api/actions/prune-events', {}); toast(t('رویدادهای حذف‌شده: ') + num(r.deleted), 'ok'); } catch (e) { fail(e); }
-        } }, t('پاکسازی رویدادهای تکراری'))]),
-      card(t('ابزارها'), t('بررسی سلامت، گرفتن بکاپ و پاکسازی متادیتای قدیمی.'), [
-        h('button', { class: 'btn', onclick: act(t('بررسی سلامت'), '/api/actions/doctor') }, t('بررسی سلامت (doctor)')),
-        h('button', { class: 'btn', onclick: act(t('بکاپ'), '/api/actions/backup') }, t('گرفتن بکاپ')),
-        h('button', { class: 'btn', onclick: act(t('پیش‌نمایش پاکسازی'), '/api/actions/cleanup', { dry_run: true }) }, t('پیش‌نمایش پاکسازی متادیتا')),
-        h('button', { class: 'btn', onclick: async () => { if (await confirmBox(t('پاکسازی متادیتای قدیمی اجرا شود؟'), { ok: t('اجرا') })) act(t('پاکسازی متادیتا'), '/api/actions/cleanup', { dry_run: false })(); } }, t('اجرای پاکسازی'))]),
-      out,
-      card(t('حذف فاکتور از دیتابیس'), t('همه رکوردهای فاکتور از دیتابیس x-ui حذف و سرویس فاکتور برای همیشه خاموش و حذف می‌شود.'), [
-        h('button', { class: 'btn danger solid', onclick: purgeFlow }, t('حذف کامل فاکتور از دیتابیس'))], 'danger-zone'),
-      card(t('حذف پنل وب'), t('حذف فقط پنل وب: سرویس xui-factor روی سرور به کار خودش ادامه می‌دهد و ضریب‌ها اعمال می‌شوند (مدیریت از ترمینال با دستور xfp). حذف کامل: بعد از بکاپ خودکار، رکوردهای فاکتور از دیتابیس پاک می‌شود و سرویس xui-factor و پنل وب برای همیشه از سرور برداشته می‌شوند (پایان پروژه روی این سرور).'), [
-        h('button', { class: 'btn danger', onclick: () => uninstallFlow('web') }, t('حذف فقط پنل وب')),
-        h('button', { class: 'btn danger solid', onclick: () => uninstallFlow('all') }, t('حذف کامل (فاکتور + پنل)'))], 'danger-zone'));
+    const panels = {
+      service: [
+        card(t('فعال / غیرفعال‌سازی کلی فاکتور'), t('غیرفعال‌سازی: همه ضریب‌ها متوقف (pause) و سرویس خاموش می‌شود؛ ضریب‌ها در دیتابیس می‌مانند. فعال‌سازی: سرویس روشن و ضریب‌ها از مصرف فعلی ادامه پیدا می‌کنند.'), [
+          h('button', { class: 'btn primary', onclick: act(t('فعال‌سازی'), '/api/actions/enable') }, t('فعال‌سازی مجدد')),
+          h('button', { class: 'btn', onclick: async () => { if (await confirmBox(t('فاکتور به‌طور کامل غیرفعال شود؟'), { danger: true, ok: t('غیرفعال‌سازی') })) act(t('غیرفعال‌سازی'), '/api/actions/disable')(); } }, t('غیرفعال‌سازی کامل فاکتور'))]),
+        h('div', { class: 'card' }, h('h2', {}, t('ضریب روی نودها')),
+          h('p', {}, t('در ساختار Master/Node فاکتور را فقط روی Master نصب و اجرا کنید. این گزینه فقط برای سناریوی خاصی است که پنل فعلی خودش Node باشد؛ فعال‌سازی آن روی Master باعث دوبار محاسبه شدن ترافیک می‌شود.')),
+          nodeStatus, h('div', { class: 'row' }, [nodeBtnOn, nodeBtnOff]))],
+      engine: [policyCard, storageCard],
+      tools: [
+        card(t('ابزارها'), t('بررسی سلامت، گرفتن بکاپ و پاکسازی متادیتای قدیمی.'), [
+          h('button', { class: 'btn primary', onclick: act(t('بررسی سلامت'), '/api/actions/doctor') }, t('بررسی سلامت (doctor)')),
+          h('button', { class: 'btn', onclick: act(t('بکاپ'), '/api/actions/backup') }, t('گرفتن بکاپ')),
+          h('button', { class: 'btn', onclick: act(t('پیش‌نمایش پاکسازی'), '/api/actions/cleanup', { dry_run: true }) }, t('پیش‌نمایش پاکسازی متادیتا')),
+          h('button', { class: 'btn', onclick: async () => { if (await confirmBox(t('پاکسازی متادیتای قدیمی اجرا شود؟'), { ok: t('اجرا') })) act(t('پاکسازی متادیتا'), '/api/actions/cleanup', { dry_run: false })(); } }, t('اجرای پاکسازی'))]),
+        card(t('پاکسازی رویدادهای تکراری'), t('رویدادهای «ثبت خودکار ردشد» (ناشی از ضریب‌های هم‌پوشان) حذف می‌شوند؛ ضریب‌ها و ترافیک دست نمی‌خورند.'), [
+          h('button', { class: 'btn', onclick: async () => {
+            if (!await confirmBox(t('رویدادهای تکراری حذف شوند؟'), { ok: t('حذف') })) return;
+            try { const r = await api('POST', '/api/actions/prune-events', {}); toast(t('رویدادهای حذف‌شده: ') + num(r.deleted), 'ok'); } catch (e) { fail(e); }
+          } }, t('پاکسازی رویدادهای تکراری'))])],
+      danger: [
+        card(t('پاکسازی همه ضریب‌ها'), t('همه ضریب‌های اینباند، کلاینت و سراسری حذف می‌شود. سرویس روشن می‌ماند و می‌توانید دوباره ضریب ثبت کنید.'), [
+          h('button', { class: 'btn danger', onclick: async () => { if (await confirmBox(t('همه ضریب‌ها پاک شود؟ این کار قابل بازگشت نیست.'), { danger: true, ok: t('پاکسازی') })) act(t('پاکسازی ضریب‌ها'), '/api/actions/clear-all')(); } }, t('پاکسازی کل ضریب‌ها'))]),
+        card(t('حذف فاکتور از دیتابیس'), t('همه رکوردهای فاکتور از دیتابیس x-ui حذف و سرویس فاکتور برای همیشه خاموش و حذف می‌شود.'), [
+          h('button', { class: 'btn danger solid', onclick: purgeFlow }, t('حذف کامل فاکتور از دیتابیس'))], 'danger-zone'),
+        card(t('حذف پنل وب'), t('حذف فقط پنل وب: سرویس xui-factor روی سرور به کار خودش ادامه می‌دهد و ضریب‌ها اعمال می‌شوند (مدیریت از ترمینال با دستور xfp). حذف کامل: بعد از بکاپ خودکار، رکوردهای فاکتور از دیتابیس پاک می‌شود و سرویس xui-factor و پنل وب برای همیشه از سرور برداشته می‌شوند (پایان پروژه روی این سرور).'), [
+          h('button', { class: 'btn danger', onclick: () => uninstallFlow('web') }, t('حذف فقط پنل وب')),
+          h('button', { class: 'btn danger solid', onclick: () => uninstallFlow('all') }, t('حذف کامل (فاکتور + پنل)'))], 'danger-zone')],
+    };
+    const boxes = {};
+    const tabs = [['service', t('سرویس')], ['engine', t('تنظیمات موتور')], ['tools', t('ابزارها')], ['danger', t('حذف و پاکسازی')]].map(([id, label]) => {
+      boxes[id] = h('section', { role: 'tabpanel' }, panels[id]);
+      return h('button', { type: 'button', role: 'tab', 'data-id': id, class: id === 'danger' ? 'danger' : '', onclick: () => openTab(id) }, label);
+    });
+    const openTab = (id) => {
+      tabs.forEach((b) => { const on = b.dataset.id === id; b.classList.toggle('active', on); b.setAttribute('aria-selected', String(on)); });
+      Object.entries(boxes).forEach(([key, el]) => { el.hidden = key !== id; });
+      out.style.display = 'none';
+    };
+    openTab('service');
+    main.append(pageHead(t('نگهداری و حذف'), null), h('div', { class: 'tabs', role: 'tablist' }, tabs), ...Object.values(boxes), out);
   }
 
   // ------------------------------------------------------------------ account
@@ -833,15 +966,16 @@
     const pass = h('input', { class: 'ltr', type: 'password', autocomplete: 'new-password', placeholder: t('خالی = بدون تغییر') });
     const pass2 = h('input', { class: 'ltr', type: 'password', autocomplete: 'new-password' });
     const field = (label, input) => h('div', { class: 'field' }, h('label', {}, label), input);
-    main.append(h('h1', {}, t('حساب کاربری')), h('div', { class: 'card', style: 'max-width:440px' },
-      field(t('رمز عبور فعلی'), cur), field(t('نام کاربری'), user), field(t('رمز عبور جدید (حداقل ۸ نویسه)'), pass), field(t('تکرار رمز جدید'), pass2),
-      h('button', { class: 'btn primary', onclick: async () => {
-        if (pass.value !== pass2.value) { toast(t('تکرار رمز عبور یکسان نیست.'), 'bad'); return; }
-        try {
-          await api('POST', '/api/account', { current_password: cur.value, username: user.value.trim(), password: pass.value });
-          toast(t('ذخیره شد؛ دوباره وارد شوید.'), 'ok'); state.user = null; showLogin();
-        } catch (e) { fail(e); }
-      } }, t('ذخیره'))));
+    const save = h('button', { class: 'btn primary', onclick: async () => {
+      if (pass.value !== pass2.value) { toast(t('تکرار رمز عبور یکسان نیست.'), 'bad'); return; }
+      try {
+        await api('POST', '/api/account', { current_password: cur.value, username: user.value.trim(), password: pass.value });
+        toast(t('ذخیره شد؛ دوباره وارد شوید.'), 'ok'); state.user = null; showLogin();
+      } catch (e) { fail(e); }
+    } }, t('ذخیره'));
+    onEnter(save, cur, user, pass, pass2);
+    main.append(pageHead(t('حساب کاربری'), t('بعد از ذخیره باید دوباره وارد شوید.')), h('div', { class: 'card', style: 'max-width:440px' },
+      field(t('رمز عبور فعلی'), cur), field(t('نام کاربری'), user), field(t('رمز عبور جدید (حداقل ۸ نویسه)'), pass), field(t('تکرار رمز جدید'), pass2), save));
   }
 
   // --------------------------------------------------------------------- init

@@ -21,6 +21,8 @@ class El extends Node {
   addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   focus() {}
+  select() { El.selected = this.value; }
+  setSelectionRange() {}
   closest(tag) { let n = this; while (n) { if (n.tagName === tag.toUpperCase()) return n; n = n.parentNode; } return null; }
   querySelectorAll(sel) { const tags = sel.split(',').map((s) => s.trim().split('.')[0].toUpperCase()); const out = []; const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 1) { if (tags.includes(c.tagName)) out.push(c); walk(c); } } }; walk(this); return out; }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
@@ -106,8 +108,8 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   inputs = all(main(), (e) => e.tagName === 'INPUT' && e.attrs.placeholder);
   inputs.find((i) => i.attrs.placeholder === 'ایمیل کلاینت').value = 'user5';
   inputs.find((i) => i.attrs.placeholder.startsWith('ضریب')).value = '1.7';
-  await click(byText(main(), 'button', 'ثبت ضریب سراسری')[0]); await tick(1100);
-  assert.ok(text(main()).includes('×1.7') && text(main()).includes('ضریب سراسری کلاینت'), 'global client factor visible');
+  await click(byText(main(), 'button', 'ثبت ضریب کلاینت')[0]); await tick(1100);
+  assert.ok(text(main()).includes('×1.7') && text(main()).includes('ضریب خود کلاینت'), 'client factor visible');
 
   // select two rows, bulk delete
   const rowBoxes = all(main(), (e) => e.tagName === 'INPUT' && e.attrs.type === 'checkbox').slice(1, 3);
@@ -137,6 +139,10 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   await go('maintenance'); await tick(500);
   assert.ok(text(main()).includes('حذف کامل فاکتور از دیتابیس') && text(main()).includes('حذف فقط پنل وب'), 'purge and uninstall options');
   assert.ok(text(main()).includes('کنترل رشد دیتابیس فاکتور'), 'factor storage controls visible');
+  const panels = () => all(main(), (e) => e.tagName === 'SECTION' && e.attrs.role === 'tabpanel').map((e) => !!e.hidden);
+  assert.deepStrictEqual(panels(), [false, true, true, true], 'only the first maintenance tab is shown');
+  await click(all(main(), (e) => e.tagName === 'BUTTON' && e.attrs['data-id'] === 'danger')[0]);
+  assert.deepStrictEqual(panels(), [true, true, true, false], 'tabs switch');
   assert.ok(text(main()).includes('تازه‌سازی آمار دیتابیس') && text(main()).includes('ذخیره تنظیمات نگهداری'), 'factor storage actions visible');
   assert.ok(all(main(), (e) => e.tagName === 'SELECT').length >= 3, 'poll, audit retention, and conflict policy selectors visible');
   assert.ok(text(main()).includes('سیاست تداخل چند اینباند'), 'multi-inbound policy card rendered');
@@ -153,6 +159,14 @@ const stop = (code) => { try { py.kill('SIGKILL'); } catch (e) { /* gone */ } pr
   assert.ok(text(main()).includes('بیشترین ضریب مؤثر'), 'policy-specific help text rendered');
   await click(byText(main(), 'button', 'حذف فقط پنل وب')[0]); await tick(200);
   assert.ok(text(doc.body).includes('DELETE'), 'uninstall asks for confirmation');
+  // the word DELETE is a button that copies itself (plain-HTTP fallback path, no navigator.clipboard here)
+  const chip = all(doc.body, (e) => e.tagName === 'BUTTON' && e.className.includes('copy-chip'))[0];
+  assert.ok(chip, 'copy chip present');
+  let copied = null;
+  doc.execCommand = (cmd) => { if (cmd === 'copy') copied = El.selected; return true; };
+  await click(chip);
+  assert.strictEqual(copied, 'DELETE', 'clicking the chip copies DELETE');
+  assert.ok(text(chip).includes('کپی شد'), 'chip confirms the copy');
   await modalBtn('انصراف');
   await click(byText(main(), 'button', 'بررسی سلامت (doctor)')[0]); await tick(1500);
   assert.ok(text(main()).includes('Doctor'), 'doctor output shown');
