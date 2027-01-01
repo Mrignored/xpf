@@ -1,3 +1,16 @@
+# نصب موتور و پنل با یک دستور
+
+روی سرور **Master** که 3x-ui از قبل روی آن نصب است، با کاربر `root`:
+
+```sh
+bash <(curl -Ls https://raw.githubusercontent.com/Mrignored/xpf/main/install.sh) --web
+```
+
+موتور XuiFactor و پنل XPF را با هم نصب می‌کند و بعد پورت، نام کاربری، رمز و دامنه را می‌پرسد. روی Node لازم نیست.
+
+* سروری که از قبل XPF دارد: برای بروزرسانی `xfp update` را بزنید.
+* نصب بدون پرسش: بعد از دستور بالا `--yes --port 909 --username admin --password 'Pass#1234' --domain panel.example.com` (یا `--ip-cert`، `--no-ssl`) اضافه کنید.
+
 ## تغییرات نسخه 1.6.5
 
 * **ظاهر جدید پنل:** منوی ثابت با نام بخش‌ها، داشبورد با ضریب هر اینباند، فونت فارسی Vazirmatn (داخل خود پنل)، حالت روز و شب.
@@ -86,16 +99,6 @@ sudo ./install.sh --yes --ip-cert        # SSL روی IP
 sudo ./install.sh --yes --no-ssl         # بدون SSL (HTTP)
 sudo ./install.sh --yes --no-web         # فقط xui-factor
 ```
-
-## نصب با یک خط (پس از انتشار روی GitHub)
-
-```sh
-bash <(curl -Ls https://raw.githubusercontent.com/Mrignored/xpf/main/install.sh)
-```
-
-همین دستور آخرین Release مخزن را دانلود و نصب می‌کند و در پایان می‌پرسد «پنل وب می‌خواهی؟». گزینه‌ها هم پشت همین دستور کار می‌کنند، مثلاً:
-`bash <(curl -Ls …/install.sh) --yes --port 909 --username admin --password 'Pass#1234' --domain panel.example.com`
-(نسخه‌ی مشخص: `--version v1.1.0`).
 
 ## انتشار پروژه روی GitHub (فقط بار اول)
 

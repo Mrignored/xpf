@@ -1,3 +1,13 @@
+# Install the engine and the panel with one command
+
+On the **Master** server, with 3x-ui already installed, as `root`:
+
+```sh
+bash <(curl -Ls https://raw.githubusercontent.com/Mrignored/xpf/main/install.sh) --web
+```
+
+It installs the XuiFactor engine and the XPF panel, then asks for the port, username, password and domain. Nodes do not need it. To update an existing install, run `xfp update`.
+
 ## v1.6.5 changes
 
 * **New panel design:** a fixed, labelled sidebar; a dashboard that shows each inbound's factor; the Vazirmatn font bundled with the panel; light and dark themes.
